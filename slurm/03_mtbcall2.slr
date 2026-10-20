@@ -1,0 +1,66 @@
+#!/bin/bash -l
+#SBATCH --job-name=mtbcall2_driver
+#SBATCH --time=2-00:00:00
+#SBATCH --cpus-per-task=2
+#SBATCH --mem=8G
+#SBATCH --account=walter
+#SBATCH --partition=lonepeak
+#SBATCH --qos=lonepeak
+#SBATCH --mail-type=BEGIN,END,FAIL
+#SBATCH --mail-user=u6045188@utah.edu
+#SBATCH -o /scratch/general/vast/u6045188/TB_bottleneck/mtbcall2_%j.log
+
+# Nextflow DRIVER job for mtb-call2.
+#
+#   sbatch 03_mtbcall2.slr                      # all 48 samples
+#   sbatch 03_mtbcall2.slr input/test_manifest.tsv   # or a specific manifest
+#
+# This job does almost nothing itself: it runs the Nextflow head process, which
+# submits one SLURM job per pipeline task and waits for them. Because lonepeak is a
+# non-shared partition, this babysitter occupies a whole node for the duration --
+# wasteful but simple. The alternative is running Nextflow on a login node inside
+# tmux, which costs no allocation.
+#
+# Walltime is 2 days: one sample took 1h39m wall (1.7 CPU-hours, so mostly queueing),
+# and with maxForks=10 the 48 samples should take 8-12 h. The lonepeak QOS allows 3 days.
+
+set -u
+
+source /uufs/chpc.utah.edu/common/home/u6045188/TB_bottleneck/env.sh
+
+READS_LIST=${1:-$MANIFEST}
+
+module load nextflow apptainer
+
+export NXF_VER=25.04.2
+# container cache and nextflow work dir both on scratch, never in the home quota
+export APPTAINER_CACHEDIR=$S/apptainer_cache
+export NXF_APPTAINER_CACHEDIR=$S/apptainer_cache
+
+cd "$H/mtb-call2" || exit 1
+
+echo "host        : $(hostname)"
+echo "nextflow    : $(nextflow -v 2>&1)"
+echo "reads_list  : $READS_LIST"
+echo "resources   : $MYRES"
+echo "work dir    : $S/work_mtbcall2"
+echo "outputDir   : $(grep -m1 '^outputDir' nextflow.config)"
+echo
+
+# -resume reuses completed tasks from the work directory, so a restart after a
+# failure or timeout does not recompute finished samples.
+nextflow run main.nf \
+  -profile singularity,variant_calling \
+  --resources_dir "$MYRES" \
+  --reads_list "$READS_LIST" \
+  -w "$S/work_mtbcall2" \
+  -resume
+
+status=$?
+echo
+echo "nextflow exit status: $status"
+
+echo "published BAMs: $(find $S/mtb_results -name '*_filtered.bam' 2>/dev/null | wc -l) / 48"
+echo "published LoFreq VCFs: $(find $S/mtb_results -name '*_lofreq_unfilt.vcf.gz' 2>/dev/null | wc -l) / 48"
+
+exit $status

@@ -1,0 +1,44 @@
+#!/bin/bash -l
+#SBATCH --job-name=fastqdump
+#SBATCH --array=1-48%8
+#SBATCH --time=02:00:00
+#SBATCH --cpus-per-task=4
+#SBATCH --mem=16G
+#SBATCH --account=notchpeak-shared-short
+#SBATCH --partition=notchpeak-shared-short
+#SBATCH --qos=notchpeak-shared-short
+#SBATCH --mail-type=END,FAIL
+#SBATCH --mail-user=u6045188@utah.edu
+#SBATCH -o /scratch/general/vast/u6045188/TB_bottleneck/fqdump_%A_%a.log
+
+set -u
+
+module load sra-toolkit/3.4.1
+
+S=/scratch/general/vast/u6045188/TB_bottleneck
+ACC=$(sed -n "${SLURM_ARRAY_TASK_ID}p" "$S/inputs/srr.txt")
+
+if [ -z "$ACC" ]; then
+  echo "no accession on line ${SLURM_ARRAY_TASK_ID} of srr.txt" >&2
+  exit 1
+fi
+
+echo "task ${SLURM_ARRAY_TASK_ID}: $ACC"
+
+# Already converted? Skip, so the array can be resubmitted safely.
+if [ -s "$S/fastq/${ACC}_1.fastq.gz" ] && [ -s "$S/fastq/${ACC}_2.fastq.gz" ]; then
+  echo "$ACC already converted, skipping"
+  exit 0
+fi
+
+# -t keeps fasterq-dump's temp space on /scratch; it needs several times the run size,
+# and node-local /tmp is too small.
+fasterq-dump --split-files --threads 4 \
+  -t "$S/tmp" \
+  -O "$S/fastq" \
+  "$S/sra/${ACC}/${ACC}.sra"
+
+gzip -f "$S/fastq/${ACC}_1.fastq" "$S/fastq/${ACC}_2.fastq"
+
+echo "done: $ACC"
+ls -lh "$S/fastq/${ACC}"_*.fastq.gz

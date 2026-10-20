@@ -1,0 +1,60 @@
+#!/bin/bash -l
+#SBATCH --job-name=fastqdump
+#SBATCH --time=06:00:00
+#SBATCH --cpus-per-task=4
+#SBATCH --mem=16G
+#SBATCH --account=notchpeak-shared-short
+#SBATCH --partition=notchpeak-shared-short
+#SBATCH --qos=notchpeak-shared-short
+#SBATCH --mail-type=END,FAIL
+#SBATCH --mail-user=u6045188@utah.edu
+#SBATCH -o /scratch/general/vast/u6045188/TB_bottleneck/fqdump_%j.log
+
+# Convert a CHUNK of accessions, so that only one job is submitted at a time.
+#
+#   sbatch 02_fastqdump_chunk.slr <START_LINE> <COUNT>
+#
+# e.g. four submissions covering all 48:
+#   sbatch 02_fastqdump_chunk.slr  1 12
+#   sbatch 02_fastqdump_chunk.slr 13 12
+#   sbatch 02_fastqdump_chunk.slr 25 12
+#   sbatch 02_fastqdump_chunk.slr 37 12
+#
+# Accessions whose gzipped FASTQs already exist are skipped, so re-running any
+# chunk -- or the whole range -- is safe.
+
+set -u
+
+START=${1:?usage: sbatch 02_fastqdump_chunk.slr <START_LINE> <COUNT>}
+COUNT=${2:?usage: sbatch 02_fastqdump_chunk.slr <START_LINE> <COUNT>}
+END=$((START + COUNT - 1))
+
+module load sra-toolkit/3.4.1
+
+S=/scratch/general/vast/u6045188/TB_bottleneck
+mkdir -p "$S/fastq" "$S/tmp"
+
+echo "chunk: lines ${START}-${END} of srr.txt"
+
+for i in $(seq "$START" "$END"); do
+  ACC=$(sed -n "${i}p" "$S/inputs/srr.txt")
+  [ -z "$ACC" ] && { echo "line $i empty, stopping"; break; }
+
+  if [ -s "$S/fastq/${ACC}_1.fastq.gz" ] && [ -s "$S/fastq/${ACC}_2.fastq.gz" ]; then
+    echo "[$i] $ACC already converted, skipping"
+    continue
+  fi
+
+  echo "[$i] $ACC converting..."
+  # -t keeps temp space on /scratch; fasterq-dump needs several times the run size
+  if fasterq-dump --split-files --threads 4 \
+       -t "$S/tmp" -O "$S/fastq" "$S/sra/${ACC}/${ACC}.sra"; then
+    gzip -f "$S/fastq/${ACC}_1.fastq" "$S/fastq/${ACC}_2.fastq"
+    echo "[$i] $ACC done"
+  else
+    echo "[$i] $ACC FAILED" >&2
+  fi
+done
+
+echo "chunk ${START}-${END} finished"
+ls "$S/fastq"/*.fastq.gz 2>/dev/null | wc -l | xargs echo "total fastq.gz now:"

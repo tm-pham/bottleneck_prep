@@ -98,8 +98,15 @@ allele_counts <- function(role) {
 sites <- cbind(sites, allele_counts("donor"), allele_counts("recipient"))
 
 # ---- PE/PPE (and anything else in the mask BED): flag, do not drop ----
-bed <- read.delim(gzfile(mask_path), header = FALSE, colClasses = c("character", "integer", "integer"),
-                  col.names = c("chrom", "start", "end"), comment.char = "#")[, 1:3]
+# BED is chrom/start/end in columns 1-3; a BED may carry further columns (the
+# mtb-call2 PE/PPE mask has a 4th naming the region). Let read.delim infer the
+# width, then keep and name the first three -- passing col.names of length 3 to a
+# wider file is an error ("more columns than column names"), not a truncation.
+bed <- read.delim(gzfile(mask_path), header = FALSE, comment.char = "#",
+                  stringsAsFactors = FALSE)[, 1:3]
+names(bed) <- c("chrom", "start", "end")
+bed$start <- as.integer(bed$start)
+bed$end   <- as.integer(bed$end)
 pos_i <- as.integer(sites$pos)
 sites$mask_pe_ppe <- vapply(seq_len(nrow(sites)), function(i) {
   any(bed$chrom == sites$chrom[i] & bed$start < pos_i[i] & pos_i[i] <= bed$end)
