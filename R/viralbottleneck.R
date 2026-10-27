@@ -29,25 +29,47 @@
 #   run_viralbottleneck(sites, variant_calling = 0.01, pooled = TRUE)
 # ------------------------------------------------------------------------------
 
-# Sites that go to ViralBottleneck: one row per pair x position.
+# Sites that go to ViralBottleneck: SNVs only, one row per pair x position x
+# alt (multi-allelic sites are collapsed later, in vb_sample_table).
 # Pre-filters are limited to things the package cannot do itself (mask,
 # LoFreq support). Depth and frequency thresholds are passed to the package.
 vb_select_sites <- function(sites, exclude_pe_ppe = TRUE, require_donor_call = TRUE) {
   d <- sites
   if (require_donor_call) d <- d[d$called_in_donor, ]
   if (exclude_pe_ppe)     d <- d[!d$mask_pe_ppe, ]
-  d <- d[!duplicated(d[, c("pair_id", "chrom", "pos")]), ]   # multi-allelic: one row per site
+  d <- d[nchar(d$ref) == 1 & nchar(d$alt) == 1, ]           # SNVs only
   d
 }
 
+# Sites for the diagnostics (sweep composition, site breakdown): as above plus
+# the depth filter, with multi-allelic sites reduced to their most supported
+# alt so each pair x site is counted once.
+vb_candidate_sites <- function(sites, min_depth = 20,
+                               exclude_pe_ppe = TRUE, require_donor_call = TRUE) {
+  d <- vb_select_sites(sites, exclude_pe_ppe, require_donor_call)
+  d <- d[d$donor_depth >= min_depth & d$recipient_depth >= min_depth, ]
+  d <- d[order(-d$donor_alt), ]
+  d <- d[!duplicated(d[, c("pair_id", "chrom", "pos")]), ]
+  d[order(d$pair_id, d$chrom, d$pos), ]
+}
+
+# bb_sites.tsv has ref/alt counts, not per-base counts, so A/T/C/G are rebuilt
+# from them. Multi-allelic sites (several rows per pair x site) are collapsed
+# into one row: the ref count is shared, each alt adds its own count.
 vb_sample_table <- function(d, role, segment) {
+  site  <- paste(d$pair_id, d$chrom, d$pos, sep = "|")
+  first <- !duplicated(site)
+  ref_n <- d[[paste0(role, "_ref")]]
+  alt_n <- d[[paste0(role, "_alt")]]
+  counts <- sapply(c("A", "T", "C", "G"), function(b) {
+    rowsum(ifelse(first & d$ref == b, ref_n, 0) + ifelse(d$alt == b, alt_n, 0),
+           site, reorder = FALSE)[, 1]
+  })
+  counts <- matrix(as.integer(counts), ncol = 4, dimnames = list(NULL, c("A", "T", "C", "G")))
   data.frame(
-    Pos       = as.integer(d$pos),
-    segment   = segment,
-    A         = as.integer(d[[paste0(role, "_A")]]),
-    T         = as.integer(d[[paste0(role, "_T")]]),
-    C         = as.integer(d[[paste0(role, "_C")]]),
-    G         = as.integer(d[[paste0(role, "_G")]]),
+    Pos       = as.integer(d$pos[first]),
+    segment   = rep_len(segment, nrow(d))[first],
+    counts,
     `Non/Syn` = "Non",                      # not annotated; only used if NonSyn_or_Syn != "All"
     check.names = FALSE
   )
