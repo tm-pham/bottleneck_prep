@@ -11,3 +11,4 @@ docs/pairs_curation.md
 .obsidian/
 docs/chpc_runbook.md
 .Rproj.user
+R/run_script.R
