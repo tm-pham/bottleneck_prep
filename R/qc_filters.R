@@ -1,0 +1,520 @@
+# ------------------------------------------------------------------------------
+# qc_filters.R
+#
+# Switchable site/pair exclusions, applied in R so they can be compared before
+# anything is promoted into the Nextflow pipeline.
+#
+# Two exclusions are on offer, and they are independent switches:
+#
+#   mask_bed        drop sites inside given regions. Use this for the artifact
+#                   hotspots that site_breakdown.R turns up (recurrent positions
+#                   pile into a few windows), plus IS elements, rRNA and
+#                   low-mappability windows. Region-based and mechanism-based,
+#                   so it does not depend on the cohort at hand.
+#   exclude_pairs   drop whole pairs. Use this for mixed infections, where the
+#                   donor carries two strains and the single-source assumption
+#                   behind the estimator fails.
+#
+#   drop_recurrent  the count-based alternative to mask_bed: drop any position
+#                   polymorphic in >= recurrent_min_pairs pairs. Provided for
+#                   comparison. It is circular (the rule is read off the same
+#                   data) and threshold-sensitive, so prefer mask_bed for a
+#                   headline number and use this to show the two agree.
+#
+# Interval convention matches bin/build_bb_table.R exactly: a BED line covers
+# (start, end], so a single position p is start = p - 1, end = p. Keeping the
+# convention identical means an R-side mask and the same BED handed to
+# --mask_bed later give the same rows.
+#
+# Usage:
+#   source("as_bb_input.R"); source("viralbottleneck.R")
+#   source("site_breakdown.R"); source("qc_filters.R")
+#   sites <- read_bb_sites("../results/bb_sites.tsv")
+#
+#   # 1. derive a candidate mask from the recurrence diagnostic, inspect it
+#   hot <- recurrent_regions(sites, min_pairs = 5, merge_gap = 500)
+#   write_mask_bed(hot, "../assets/H37Rv_hotspots.bed")
+#
+#   # 2. apply it, toggled
+#   qc <- qc_sites(sites, mask_bed = hot, exclude_pairs = "COL_006")
+#
+#   # 3. compare configurations side by side
+#   source(".../code/simulation/R/estimate.R")          # fit_bb, summarise_fit
+#   cmp <- compare_qc(sites, qc_config_default(hot))
+#   print(cmp)
+# ------------------------------------------------------------------------------
+
+
+# ---- mask BED input/output ---------------------------------------------------
+
+# Reads a 3+ column BED, gzipped or not. Extra columns are kept but ignored by
+# in_mask(); only chrom/start/end are required.
+read_mask_bed <- function(path) {
+  con <- if (grepl("\\.gz$", path)) gzfile(path) else path
+  bed <- read.delim(con, header = FALSE, comment.char = "#", stringsAsFactors = FALSE)
+  if (ncol(bed) < 3) stop("mask BED needs at least chrom/start/end: ", path)
+  names(bed)[1:3] <- c("chrom", "start", "end")
+  bed$start <- as.integer(bed$start)
+  bed$end   <- as.integer(bed$end)
+  bed
+}
+
+write_mask_bed <- function(bed, path) {
+  stopifnot(all(c("chrom", "start", "end") %in% names(bed)))
+  bed <- bed[order(bed$chrom, bed$start), ]
+  write.table(bed, path, sep = "\t", quote = FALSE,
+              row.names = FALSE, col.names = FALSE)
+  message(sprintf("wrote %d regions covering %d bp to %s",
+                  nrow(bed), sum(bed$end - bed$start), path))
+  invisible(path)
+}
+
+# Merges overlapping and abutting regions, per chromosome. Under the (start,
+# end] convention (1, 5] and (5, 9] are adjacent, so they merge when the next
+# start is <= the running end.
+merge_regions <- function(bed) {
+  if (is.null(bed) || !nrow(bed)) {
+    return(data.frame(chrom = character(0), start = integer(0), end = integer(0),
+                      stringsAsFactors = FALSE))
+  }
+  bed <- bed[order(bed$chrom, bed$start), c("chrom", "start", "end")]
+  parts <- lapply(split(seq_len(nrow(bed)), bed$chrom), function(i) {
+    s <- bed$start[i]; e <- bed$end[i]
+    # a new region starts where it does not touch the running maximum end
+    new_run <- c(TRUE, s[-1] > cummax(e)[-length(e)])
+    run <- cumsum(new_run)
+    data.frame(chrom = bed$chrom[i][1],
+               start = as.integer(tapply(s, run, min)),
+               end   = as.integer(tapply(e, run, max)),
+               stringsAsFactors = FALSE)
+  })
+  out <- do.call(rbind, parts)
+  rownames(out) <- NULL
+  out
+}
+
+
+# TRUE for positions inside the mask. Same test as build_bb_table.R
+# (start < pos <= end) but vectorised: regions are merged to disjoint intervals
+# per chromosome, then located with findInterval, so cost is n log m rather
+# than n * m. That matters once the BED grows past a few hundred regions.
+in_mask <- function(chrom, pos, bed) {
+  pos <- as.integer(pos)
+  hit <- logical(length(pos))
+  if (is.null(bed) || !nrow(bed)) return(hit)
+  m <- merge_regions(bed)
+  for (ch in unique(chrom)) {
+    b <- m[m$chrom == ch, ]
+    if (!nrow(b)) next
+    i <- which(chrom == ch)
+    # largest region with start <= pos - 1, i.e. start < pos
+    j <- findInterval(pos[i] - 1L, b$start)
+    ok <- j > 0
+    hit[i[ok]] <- pos[i][ok] <= b$end[j[ok]]
+  }
+  hit
+}
+
+
+# ---- deriving a candidate mask from the recurrence diagnostic ----------------
+
+# Positions polymorphic in >= min_pairs pairs, as site_breakdown() defines them,
+# returned as a BED. merge_gap joins positions within that many bp into one
+# region, which is the point: recurrent positions cluster in a few windows, and
+# masking the window is the mechanism-based filter. pad widens every region.
+#
+# Inspect the result before using it. Masking a window is a claim that the
+# window is unmappable, not merely that it was polymorphic here.
+recurrent_regions <- function(sites,
+                              min_pairs  = 5,
+                              af_range   = c(0.05, 0.95),
+                              min_depth  = 20,
+                              merge_gap  = 0,
+                              pad        = 0,
+                              exclude_pe_ppe     = TRUE,
+                              require_donor_call = TRUE) {
+  d <- vb_candidate_sites(sites, min_depth, exclude_pe_ppe, require_donor_call)
+  d <- d[d$donor_af >= af_range[1] & d$donor_af <= af_range[2], ]
+  if (!nrow(d)) stop("no intermediate-frequency sites after filtering")
+
+  n_pairs <- tapply(d$pair_id, list(d$chrom, d$pos), function(x) length(unique(x)))
+  idx <- which(!is.na(n_pairs) & n_pairs >= min_pairs, arr.ind = TRUE)
+  if (!nrow(idx)) {
+    warning("no positions reach min_pairs = ", min_pairs, call. = FALSE)
+    return(data.frame(chrom = character(0), start = integer(0), end = integer(0)))
+  }
+  pos <- data.frame(chrom = rownames(n_pairs)[idx[, 1]],
+                    pos   = as.integer(colnames(n_pairs)[idx[, 2]]),
+                    n_pairs = as.integer(n_pairs[idx]),
+                    stringsAsFactors = FALSE)
+  pos <- pos[order(pos$chrom, pos$pos), ]
+
+  # one BED line per position, widened, then merged across merge_gap
+  bed <- data.frame(chrom = pos$chrom,
+                    start = pos$pos - 1L - as.integer(pad),
+                    end   = pos$pos + as.integer(pad),
+                    stringsAsFactors = FALSE)
+  bed$start <- pmax(bed$start, 0L)
+  if (merge_gap > 0) bed$end <- bed$end + as.integer(merge_gap)
+  bed <- merge_regions(bed)
+  if (merge_gap > 0) bed$end <- bed$end - as.integer(merge_gap)
+
+  # annotate each region with what it absorbed, for the inspection step
+  bed$n_positions <- vapply(seq_len(nrow(bed)), function(i)
+    sum(pos$chrom == bed$chrom[i] & pos$pos > bed$start[i] & pos$pos <= bed$end[i]),
+    integer(1))
+  bed$max_pairs <- vapply(seq_len(nrow(bed)), function(i) {
+    k <- pos$chrom == bed$chrom[i] & pos$pos > bed$start[i] & pos$pos <= bed$end[i]
+    if (any(k)) max(pos$n_pairs[k]) else NA_integer_
+  }, integer(1))
+  bed[order(-bed$n_positions, bed$chrom, bed$start), ]
+}
+
+
+# ---- the switchable filter ---------------------------------------------------
+
+# Applies the exclusions and returns `sites` with rows removed, so the result
+# drops into as_bb_input(), run_viralbottleneck() or site_breakdown() unchanged.
+# Every switch defaults to off: qc_sites(sites) returns sites untouched.
+#
+# mask_bed may be a path or a data frame from recurrent_regions().
+#
+# Order matters and is fixed here: pairs are dropped first, then regions, then
+# the recurrence rule. So drop_recurrent counts pairs over the sites that
+# survive exclude_pairs, not over the full table. That is the defensible order,
+# because the rule should describe the set being analysed, but it does make the
+# count-based rule depend on which pairs you excluded. It is another reason to
+# prefer a fixed region mask for the headline number.
+qc_sites <- function(sites,
+                     mask_bed            = NULL,
+                     exclude_pairs       = NULL,
+                     drop_recurrent      = FALSE,
+                     recurrent_min_pairs = 5,
+                     af_range            = c(0.05, 0.95),
+                     min_depth           = 20,
+                     verbose             = TRUE) {
+  n0 <- nrow(sites); p0 <- length(unique(sites$pair_id))
+  log <- list()
+
+  if (!is.null(exclude_pairs) && length(exclude_pairs)) {
+    unknown <- setdiff(exclude_pairs, unique(sites$pair_id))
+    if (length(unknown)) {
+      warning("exclude_pairs not present in sites: ", paste(unknown, collapse = ", "),
+              call. = FALSE)
+    }
+    drop <- sites$pair_id %in% exclude_pairs
+    log$excluded_pairs <- sprintf("%d pairs, %d rows", length(unique(sites$pair_id[drop])), sum(drop))
+    sites <- sites[!drop, ]
+  }
+
+  if (!is.null(mask_bed)) {
+    bed <- if (is.character(mask_bed)) read_mask_bed(mask_bed) else mask_bed
+    drop <- in_mask(sites$chrom, sites$pos, bed)
+    log$masked_regions <- sprintf("%d regions, %d rows, %d positions",
+                                  nrow(bed), sum(drop), length(unique(sites$pos[drop])))
+    sites <- sites[!drop, ]
+  }
+
+  if (drop_recurrent) {
+    d <- vb_candidate_sites(sites, min_depth, exclude_pe_ppe = TRUE, require_donor_call = TRUE)
+    d <- d[d$donor_af >= af_range[1] & d$donor_af <= af_range[2], ]
+    np <- tapply(d$pair_id, d$pos, function(x) length(unique(x)))
+    rec <- as.integer(names(np))[np >= recurrent_min_pairs]
+    drop <- sites$pos %in% rec
+    log$dropped_recurrent <- sprintf("%d positions (>= %d pairs), %d rows",
+                                     length(rec), recurrent_min_pairs, sum(drop))
+    sites <- sites[!drop, ]
+  }
+
+  if (verbose && length(log)) {
+    message(sprintf("qc_sites: %d -> %d rows, %d -> %d pairs",
+                    n0, nrow(sites), p0, length(unique(sites$pair_id))))
+    for (nm in names(log)) message("  ", nm, ": ", log[[nm]])
+  }
+  attr(sites, "qc_log") <- log
+  sites
+}
+
+
+# ---- comparison harness -----------------------------------------------------
+
+# One row per configuration. `configs` is a named list; each element is a list
+# of arguments for qc_sites(), so list() means "no exclusions". The name becomes
+# the label in the output.
+#
+# estimator is a function(sites, ...) returning the fields below. Two are
+# supplied: nb_fit_bb (needs code/simulation/R/estimate.R sourced) and
+# nb_viralbottleneck (needs the ViralBottleneck package).
+compare_qc <- function(sites, configs, estimator = nb_fit_bb, ..., verbose = FALSE) {
+  rows <- lapply(names(configs), function(nm) {
+    args <- configs[[nm]]
+    args$verbose <- verbose
+    s <- do.call(qc_sites, c(list(sites), args))
+    message("compare_qc: ", nm)
+    r <- estimator(s, ...)
+    data.frame(config = nm, r[setdiff(names(r), "nb_pair")], stringsAsFactors = FALSE)
+  })
+  out <- do.call(rbind, rows)
+  rownames(out) <- NULL
+  out
+}
+
+# Per-pair estimates for each configuration, long format, for plotting or for
+# the spread that the pooled interval hides.
+compare_qc_per_pair <- function(sites, configs, estimator = nb_fit_bb, ..., verbose = FALSE) {
+  rows <- lapply(names(configs), function(nm) {
+    args <- configs[[nm]]; args$verbose <- verbose
+    s <- do.call(qc_sites, c(list(sites), args))
+    nb <- estimator(s, ...)$nb_pair
+    if (is.null(nb) || !length(nb)) return(NULL)
+    data.frame(config = nm, pair_id = names(nb), nb = as.numeric(nb),
+               stringsAsFactors = FALSE)
+  })
+  out <- do.call(rbind, Filter(Negate(is.null), rows))
+  rownames(out) <- NULL
+  out
+}
+
+# ---- linkage: polarisation and clone blocks ---------------------------------
+
+# Mtb is clonal, so the sites separating two strains in a host are one
+# observation about the bottleneck, not many. block_loglik() in estimate.R
+# marginalises once per block instead of once per site, but it needs a `clone`
+# column, and on real data that has to be estimated. These two functions
+# estimate it from donor allele frequency.
+
+# A strain pair at mixing fraction p shows sites at BOTH p and 1 - p, depending
+# on which strain carries the alt allele. They are one split, so they belong in
+# one block, but block_loglik() takes a single frequency per block and would
+# average them to 0.5. Polarising first, so alt always marks the minor strain,
+# makes the block frequency meaningful.
+#
+# The bottleneck model is invariant to this relabelling: if j of Nb founders
+# carry the alt, then Nb - j carry the ref, and Binom(j; Nb, nu) becomes
+# Binom(Nb - j; Nb, 1 - nu). Flipping is done here, in site space, so that
+# as_bb_input() censors the recipient on the polarised allele rather than on
+# the original one.
+#
+# A symmetric donor-frequency window maps onto itself under the flip, so the
+# surviving site set is unchanged. With an asymmetric window it would not be.
+polarize_sites <- function(sites, verbose = TRUE) {
+  flip <- !is.na(sites$donor_af) & sites$donor_af > 0.5
+  if (verbose) message(sprintf("polarize_sites: flipped %d of %d rows", sum(flip), nrow(sites)))
+  if (!any(flip)) return(sites)
+  swap <- function(a, b) { tmp <- sites[[a]][flip]; sites[[a]][flip] <<- sites[[b]][flip]
+                           sites[[b]][flip] <<- tmp }
+  swap("ref", "alt")
+  swap("donor_ref", "donor_alt")
+  swap("recipient_ref", "recipient_alt")
+  sites$donor_af[flip]     <- 1 - sites$donor_af[flip]
+  sites$recipient_af[flip] <- 1 - sites$recipient_af[flip]
+  sites
+}
+
+# Block id per site, as block_loglik() expects. Three assumptions, which
+# bracket the truth rather than pinning it down:
+#
+#   "none"     every site its own block. Reduces exactly to site_loglik(), i.e.
+#              the current behaviour, and assumes free recombination.
+#   "cluster"  sites whose donor frequencies sit within `gap` of each other
+#              form a block. The frequency-clustering estimate.
+#   "pair"     every site in a pair is one block. Maximal linkage: the host
+#              contributes a single bottleneck draw however many sites it has.
+#
+# Report all three. "none" and "pair" are the bounds, and the gap between them
+# is the cost of not knowing the haplotype structure.
+assign_clones <- function(dat, method = c("none", "cluster", "pair"), gap = 0.05) {
+  method <- match.arg(method)
+  dat$clone <- switch(method,
+    none    = seq_len(nrow(dat)),
+    pair    = match(dat$pair, unique(dat$pair)),
+    cluster = {
+      id <- integer(nrow(dat)); offset <- 0L
+      for (p in unique(dat$pair)) {
+        i <- which(dat$pair == p)
+        o <- i[order(dat$nu_D[i])]
+        # a gap larger than `gap` between consecutive sorted frequencies starts
+        # a new block; everything within `gap` of its neighbour joins the run
+        brk <- c(TRUE, diff(dat$nu_D[o]) > gap)
+        id[o] <- offset + cumsum(brk)
+        offset <- max(id)
+      }
+      id
+    })
+  dat
+}
+
+# Blocks per pair, for reporting how far the effective sample size collapses.
+n_blocks <- function(dat) length(unique(dat$clone))
+
+
+# Beta-binomial estimator from code/simulation/R/estimate.R.
+#
+# `blocks` picks the linkage assumption, see assign_clones(). Anything other
+# than "none" polarises first, so that a block's frequency means something.
+#
+# `boot` adds the pair-level bootstrap interval from boot_ci(). Use it. The
+# profile interval reported in nb_lo/nb_hi conditions on every pair sharing one
+# bottleneck size and reflects only within-model noise, so on this data it
+# collapses to a single grid point. The bootstrap resamples pairs, which is the
+# unit that actually replicates.
+nb_fit_bb <- function(sites, T = 0.01, min_donor_af = 0.05, max_donor_af = 0.95,
+                      min_depth = 20, exclude_pe_ppe = TRUE,
+                      require_donor_call = TRUE, nb_grid = NULL,
+                      blocks = c("none", "cluster", "pair"), gap = 0.05,
+                      boot = FALSE, B = 2000, level = 0.95) {
+  blocks <- match.arg(blocks)
+  if (!exists("fit_bb")) {
+    stop("source code/simulation/R/estimate.R first (fit_bb / summarise_fit)")
+  }
+  empty <- list(n_sites = 0L, n_pairs = 0L, n_blocks = 0L, blocks = blocks,
+                nb = NA_real_, nb_lo = NA_real_, nb_hi = NA_real_,
+                boot_lo = NA_real_, boot_hi = NA_real_,
+                nb_pair_median = NA_real_, nb_pair_min = NA_real_,
+                nb_pair_max = NA_real_, n_pairs_at_ceiling = NA_integer_,
+                nb_pair = numeric(0))
+
+  if (blocks != "none") sites <- polarize_sites(sites, verbose = FALSE)
+  dat <- as_bb_input(sites, min_donor_af = min_donor_af, max_donor_af = max_donor_af,
+                     T = T, min_depth = min_depth, exclude_pe_ppe = exclude_pe_ppe,
+                     require_donor_call = require_donor_call)
+  if (!nrow(dat)) return(empty)
+  dat <- assign_clones(dat, method = blocks, gap = gap)
+
+  args <- list(dat = dat, T = T, blocks = blocks != "none")
+  if (!is.null(nb_grid)) args$nb_grid <- nb_grid
+  f <- do.call(fit_bb, args)
+  r <- summarise_fit(f)
+
+  # A pair with no informative sites gets an all-equal log-likelihood row, and
+  # which.max would read that as Nb = 1. Report NA instead.
+  nb_pair <- apply(f$ll, 1, function(x) {
+    if (all(is.na(x)) || isTRUE(all.equal(min(x), max(x)))) NA_real_
+    else f$nb_grid[which.max(x)]
+  })
+  ci <- if (boot) boot_ci(f, B = B, level = level) else c(lo = NA_real_, hi = NA_real_)
+
+  list(n_sites            = nrow(dat),
+       n_pairs            = length(unique(dat$pair)),
+       n_blocks           = n_blocks(dat),
+       blocks             = blocks,
+       nb                 = r$nb_hat,
+       nb_lo              = r$nb_lower,
+       nb_hi              = r$nb_upper,
+       boot_lo            = unname(ci[["lo"]]),
+       boot_hi            = unname(ci[["hi"]]),
+       nb_pair_median     = median(nb_pair, na.rm = TRUE),
+       nb_pair_min        = suppressWarnings(min(nb_pair, na.rm = TRUE)),
+       nb_pair_max        = suppressWarnings(max(nb_pair, na.rm = TRUE)),
+       n_pairs_at_ceiling = sum(nb_pair >= max(f$nb_grid), na.rm = TRUE),
+       nb_pair            = nb_pair)
+}
+
+# ViralBottleneck package, pooled run. Reported fields match nb_fit_bb where
+# they exist; the per-pair fields need pooled = FALSE and are left NA.
+nb_viralbottleneck <- function(sites, variant_calling = 0.05, method = "Beta_binomial_Exact",
+                               min_depth = 20, Nbmax = 200,
+                               boot = FALSE, B = NULL, blocks = NULL, gap = NULL, ...) {
+  res <- run_viralbottleneck(sites, method = method, variant_calling = variant_calling,
+                             donor_depth_threshold = min_depth,
+                             recipient_depth_threshold = min_depth,
+                             Nbmax = Nbmax, pooled = TRUE, ...)
+  p <- res[res$pair_id == "pooled", ]
+  list(n_sites = if (!is.null(res$n_sites_used)) res$n_sites_used[1] else NA_integer_,
+       n_pairs = length(unique(sites$pair_id)), n_blocks = NA_integer_, blocks = "none",
+       nb = p$transmission_bottleneck_size[1], nb_lo = p$CI_low[1], nb_hi = p$CI_high[1],
+       boot_lo = NA_real_, boot_hi = NA_real_,
+       nb_pair_median = NA_real_, nb_pair_min = NA_real_, nb_pair_max = NA_real_,
+       n_pairs_at_ceiling = NA_integer_, nb_pair = numeric(0))
+}
+
+# Configuration names carry a line break so they wrap on a figure axis. That
+# break must never reach a TSV: an unquoted newline inside a field splits the
+# row and the file no longer reads back. Flatten before writing, always.
+flatten_config <- function(d) {
+  if (!is.null(d$config)) d$config <- gsub("[\r\n]+", " ", d$config)
+  d
+}
+
+# Writes the comparison to out_dir: the per-config table, the per-pair
+# estimates, and the mask actually used, so a run can be reproduced and the BED
+# promoted to assets/ once it is settled.
+write_qc_comparison <- function(sites, configs, out_dir, mask_bed = NULL,
+                                estimator = nb_fit_bb, ...) {
+  dir.create(out_dir, showWarnings = FALSE, recursive = TRUE)
+  cmp <- compare_qc(sites, configs, estimator = estimator, ...)
+  pp  <- compare_qc_per_pair(sites, configs, estimator = estimator, ...)
+  write.table(flatten_config(cmp), file.path(out_dir, "qc_comparison.tsv"),
+              sep = "\t", quote = FALSE, row.names = FALSE)
+  write.table(flatten_config(pp), file.path(out_dir, "qc_comparison_per_pair.tsv"),
+              sep = "\t", quote = FALSE, row.names = FALSE)
+  if (!is.null(mask_bed) && !is.character(mask_bed)) {
+    write_mask_bed(mask_bed[, c("chrom", "start", "end")],
+                   file.path(out_dir, "qc_mask.bed"))
+  }
+  message("wrote comparison to ", out_dir)
+  list(comparison = cmp, per_pair = pp)
+}
+
+
+# The five configurations worth looking at: nothing, each exclusion alone, both,
+# and the count-based rule in place of the region mask.
+qc_config_default <- function(mask_bed, exclude_pairs = "COL_006",
+                              recurrent_min_pairs = 5) {
+  list(
+    # the analysis as it stands: PE/PPE mask only, every pair kept
+    "No exclusions" = list(),
+    # drop sites inside the artifact-hotspot regions, keep every pair
+    "Region mask" = list(mask_bed = mask_bed),
+    # drop the mixed-infection pair outright, mask no extra regions
+    "Drop mixed pair" = list(exclude_pairs = exclude_pairs),
+    # both: the configuration I would report
+    "Region mask\n+ drop pair" = list(mask_bed = mask_bed,
+                                            exclude_pairs = exclude_pairs),
+    # the count-based rule in place of the region mask, for comparison
+    "Recurrence rule\n+ drop pair" = list(drop_recurrent = TRUE,
+                                                recurrent_min_pairs = recurrent_min_pairs,
+                                                exclude_pairs = exclude_pairs)
+  )
+}
+
+# One line of prose per configuration, for a figure caption or a methods note.
+qc_config_legend <- function(recurrent_min_pairs = 5, exclude_pairs = "COL_006") {
+  c(sprintf("Region mask: sites inside the recurrent-position hotspot regions are dropped. Recurrence rule: any position polymorphic in >= %d pairs is dropped.", recurrent_min_pairs),
+    sprintf("Drop mixed pair: %s is removed entirely, as a two-strain infection that breaks the single-source assumption.", paste(exclude_pairs, collapse = ", ")),
+    "All configurations keep the PE/PPE mask, depth >= 20 in both hosts, and a donor-called variant.",
+    "Fitted site-wise, which assumes free recombination. Mtb is clonal: see the linkage figure for the estimate that accounts for it.")
+}
+
+# Each configuration re-fitted across variant-calling thresholds. The threshold
+# sets both the donor polymorphism window and the recipient censoring point, and
+# is passed to the recurrence rule too, so a configuration means the same thing
+# at every threshold.
+compare_qc_threshold <- function(sites, configs,
+                                 thresholds = c(0.01, 0.02, 0.05, 0.10),
+                                 estimator = nb_fit_bb, ...) {
+  grid <- expand.grid(config = names(configs), threshold = thresholds,
+                      stringsAsFactors = FALSE)
+  rows <- Map(function(nm, thr) {
+    a <- configs[[nm]]
+    a$verbose  <- FALSE
+    a$af_range <- c(thr, 1 - thr)
+    s <- do.call(qc_sites, c(list(sites), a))
+    message(sprintf("compare_qc_threshold: %s at %.2f", gsub("\n", " ", nm), thr))
+    r <- estimator(s, T = thr, min_donor_af = thr, max_donor_af = 1 - thr, ...)
+    data.frame(config = nm, threshold = thr,
+               r[setdiff(names(r), "nb_pair")], stringsAsFactors = FALSE)
+  }, grid$config, grid$threshold)
+  out <- do.call(rbind, rows)
+  rownames(out) <- NULL
+  out
+}
+
+# Same configuration repeated over recurrence thresholds, to show whether the
+# count-based rule is threshold-sensitive here.
+qc_config_recurrent_sweep <- function(ks = c(2, 3, 5, 7, 10, 13),
+                                      exclude_pairs = "COL_006") {
+  setNames(lapply(ks, function(k)
+    list(drop_recurrent = TRUE, recurrent_min_pairs = k, exclude_pairs = exclude_pairs)),
+    sprintf("%d", ks))
+}

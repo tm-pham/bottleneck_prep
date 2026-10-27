@@ -1,0 +1,152 @@
+# ------------------------------------------------------------------------------
+# test_qc_filters.R
+#
+# Checks for qc_filters.R and plot_qc_comparison.R. Base R, no test framework:
+# every check prints PASS or FAIL. Run after changing either file.
+#
+#   cd R && Rscript test_qc_filters.R
+#
+# The checks that matter most, and why they are here:
+#
+#   in_mask vs the pipeline  an R-side mask must select exactly the rows the
+#                            Nextflow mask selects, or numbers shift when the
+#                            BED is promoted to assets/.
+#   TSV round-trip           config names carry a line break for figure axes; one
+#                            reaching a TSV splits the row. This bug shipped once.
+#   singleton blocks         block_loglik with one site per block must reduce
+#                            exactly to the site-wise likelihood.
+#   polarisation invariance  relabelling which allele is alt must not move Nb.
+#   no spurious Nb = 1       a pair with a flat likelihood must report NA, not
+#                            the first point of the grid.
+# ------------------------------------------------------------------------------
+
+setwd("/Users/tm-pham/academia/bottleneck_prep/R")
+estimate_r <- "/Users/tm-pham/academia/UoU/EvoEpidemiology/TB_transmission_bottleneck/code/simulation/R/estimate.R"
+source("as_bb_input.R"); source("viralbottleneck.R"); source("site_breakdown.R")
+source("qc_filters.R"); source(estimate_r)
+
+pass <- 0L; fail <- 0L
+ok <- function(label, cond) {
+  good <- isTRUE(cond)
+  if (good) pass <<- pass + 1L else fail <<- fail + 1L
+  cat(sprintf("%-58s %s\n", label, if (good) "PASS" else "** FAIL **"))
+}
+
+# --- merge_regions unit tests ---
+m <- merge_regions(data.frame(chrom="c", start=c(10,20,5), end=c(15,25,12)))
+ok("overlapping merge (5,12]+(10,15] -> (5,15]", nrow(m)==2 && m$start[1]==5 && m$end[1]==15)
+m <- merge_regions(data.frame(chrom="c", start=c(1,5), end=c(5,9)))
+ok("abutting (1,5]+(5,9] merge to (1,9]", nrow(m)==1 && m$start==1 && m$end==9)
+m <- merge_regions(data.frame(chrom="c", start=c(1,6), end=c(5,9)))
+ok("disjoint (1,5]+(6,9] stay separate", nrow(m)==2)
+m <- merge_regions(data.frame(chrom=c("a","b"), start=c(1,1), end=c(5,5)))
+ok("two chromosomes kept apart", nrow(m)==2 && all(sort(m$chrom)==c("a","b")))
+m <- merge_regions(data.frame(chrom="c", start=c(1,2), end=c(100,3)))
+ok("nested region absorbed", nrow(m)==1 && m$end==100)
+ok("empty BED -> empty result", nrow(merge_regions(data.frame(chrom=character(0),start=integer(0),end=integer(0))))==0)
+
+# --- in_mask vs the pipeline's own naive test, on the real PE/PPE BED ---
+bed <- read_mask_bed("../assets/H37Rv_ppe.bed.gz")
+sites <- read_bb_sites("../results/bb_sites.tsv")
+# naive test, exactly as build_bb_table.R does it
+pos_i <- as.integer(sites$pos)
+naive <- vapply(seq_len(nrow(sites)), function(i)
+  any(bed$chrom == sites$chrom[i] & bed$start < pos_i[i] & pos_i[i] <= bed$end), logical(1))
+fast <- in_mask(sites$chrom, sites$pos, bed)
+ok(sprintf("in_mask == pipeline mask on %d rows", nrow(sites)), identical(naive, fast))
+ok("in_mask reproduces stored mask_pe_ppe column", identical(fast, sites$mask_pe_ppe))
+ok("boundary: pos == end is inside", in_mask("c", 5, data.frame(chrom="c",start=1,end=5)))
+ok("boundary: pos == start is outside", !in_mask("c", 1, data.frame(chrom="c",start=1,end=5)))
+ok("NULL bed masks nothing", !any(in_mask(sites$chrom[1:10], sites$pos[1:10], NULL)))
+
+# --- single-position round trip: position p as (p-1, p] ---
+p <- 1977L
+ok("single position round-trips", in_mask("NC_000962.3", p, data.frame(chrom="NC_000962.3", start=p-1L, end=p)) &&
+                                   !in_mask("NC_000962.3", p+1L, data.frame(chrom="NC_000962.3", start=p-1L, end=p)))
+
+# --- qc_sites switches ---
+s0 <- qc_sites(sites, verbose = FALSE)
+ok("all switches off is a no-op", identical(nrow(s0), nrow(sites)))
+s1 <- qc_sites(sites, exclude_pairs = "COL_006", verbose = FALSE)
+ok("exclude_pairs drops exactly that pair", !("COL_006" %in% s1$pair_id) &&
+     nrow(s1) == sum(sites$pair_id != "COL_006"))
+hot0 <- recurrent_regions(sites, min_pairs = 5)
+ok("recurrent_regions covers all 151 positions, no collateral",
+   sum(hot0$n_positions) == 151 && sum(hot0$end - hot0$start) == 151)
+s2 <- qc_sites(sites, mask_bed = hot0, verbose = FALSE)
+ok("mask removes the recurrent positions", !any(s2$pos %in% hot0$end))
+
+# --- comparison harness reproduces the ad-hoc numbers from the diagnostics ---
+hot <- recurrent_regions(sites, min_pairs = 5, merge_gap = 500)
+cmp <- compare_qc(sites, qc_config_default(hot))
+cat("\n"); print(cmp, row.names = FALSE)
+ok("'No exclusions' reproduces Nb = 19",   cmp$nb[cmp$config == "No exclusions"] == 19)
+ok("'Drop mixed pair' reproduces Nb = 22",  cmp$nb[cmp$config == "Drop mixed pair"] == 22)
+ok("'Recurrence rule' reproduces Nb = 18",
+   cmp$nb[cmp$config == "Recurrence rule\n+ drop pair"] == 18)
+ok("config names are unique after renaming", !anyDuplicated(cmp$config))
+ok("every default config was run", nrow(cmp) == 5)
+ok("no pair is spuriously reported at Nb = 1",
+   !any(compare_qc_per_pair(sites, qc_config_default(hot))$nb == 1, na.rm = TRUE))
+
+# --- threshold sweep returns one row per config x threshold ---
+th <- compare_qc_threshold(sites, qc_config_default(hot)[c(1, 4)],
+                           thresholds = c(0.02, 0.05))
+ok("compare_qc_threshold: 2 configs x 2 thresholds = 4 rows", nrow(th) == 4)
+ok("threshold sweep site counts fall as the cutoff rises",
+   all(tapply(th$n_sites, th$config, function(x) x[1] >= x[2])))
+
+# --- regression: config names carry a line break for axis labels; a raw
+#     newline in a TSV field splits the row and the file will not read back ---
+tmp <- file.path(tempdir(), "qc_rt")
+res <- write_qc_comparison(sites, qc_config_default(hot), out_dir = tmp, mask_bed = hot)
+back <- read.delim(file.path(tmp, "qc_comparison.tsv"))
+ok("comparison TSV reads back with one row per config",
+   nrow(back) == length(qc_config_default(hot)))
+ok("no config name reaches a TSV with a newline in it",
+   !any(grepl("[\r\n]", back$config)))
+th2 <- compare_qc_threshold(sites, qc_config_default(hot)[c(1, 4)], thresholds = c(0.05))
+ok("flatten_config strips the break", !any(grepl("[\r\n]", flatten_config(th2)$config)))
+ok("sweep tables carry the interval columns",
+   all(c("nb_lo", "nb_hi") %in% names(th2)))
+
+# ---- linkage: polarisation and clone blocks ----
+
+sites <- read_bb_sites("../results/bb_sites.tsv")
+hot <- recurrent_regions(sites, min_pairs = 5, merge_gap = 500)
+s <- qc_sites(sites, mask_bed = hot, exclude_pairs = "COL_006", verbose = FALSE)
+
+# 1. polarisation leaves the site set and the model invariant
+sp <- polarize_sites(s, verbose = FALSE)
+d1 <- as_bb_input(s,  min_donor_af = .05, max_donor_af = .95, T = .01)
+d2 <- as_bb_input(sp, min_donor_af = .05, max_donor_af = .95, T = .01)
+ok("polarise keeps the same number of sites", nrow(d1) == nrow(d2))
+ok("polarise maps the frequency window onto itself", all(d2$nu_D <= 0.5 + 1e-9))
+f1 <- fit_bb(d1, T = .01); f2 <- fit_bb(d2, T = .01)
+ok(sprintf("polarise leaves Nb unchanged (%g vs %g)",
+           summarise_fit(f1)$nb_hat, summarise_fit(f2)$nb_hat),
+   summarise_fit(f1)$nb_hat == summarise_fit(f2)$nb_hat)
+
+# 2. singleton blocks reduce exactly to the site-wise likelihood
+d3 <- assign_clones(d1, "none")
+f3 <- fit_bb(d3, T = .01, blocks = TRUE)
+ok("singleton blocks == site_loglik", isTRUE(all.equal(f1$ll, f3$ll, tolerance = 1e-9)))
+
+# 3. block counts collapse in the expected order
+for (m in c("none", "cluster", "pair")) {
+  dd <- assign_clones(d2, m)
+  cat(sprintf("   %-8s blocks: %4d  (sites %d, pairs %d)\n", m, n_blocks(dd),
+              nrow(dd), length(unique(dd$pair))))
+}
+ok("none > cluster > pair in block count",
+   n_blocks(assign_clones(d2,"none")) > n_blocks(assign_clones(d2,"cluster")) &&
+   n_blocks(assign_clones(d2,"cluster")) >= n_blocks(assign_clones(d2,"pair")))
+
+# 4. the mixed-infection pair collapses to few blocks once polarised
+s6 <- polarize_sites(sites[sites$pair_id == "COL_006", ], verbose = FALSE)
+d6 <- assign_clones(as_bb_input(s6, min_donor_af=.05, max_donor_af=.95, T=.01), "cluster")
+cat(sprintf("   COL_006: %d sites -> %d blocks\n", nrow(d6), n_blocks(d6)))
+ok("COL_006 collapses to a handful of blocks", n_blocks(d6) <= 10)
+
+cat(sprintf("\n%d passed, %d failed\n", pass, fail))
+if (fail > 0) quit(status = 1)
