@@ -226,6 +226,45 @@ the censored count in all 28 cells, from 0 to 7 pairs up to 2 to 8.
 The search bound itself was raised from 200 to 1000. At 200 four pairs were pinned at the
 bound; at 1000 none is, and the interior maxima land at 260 to 340.
 
+## 7. The lower frequency bound, which was never justified
+
+Everything above held the lower bound at 0.05. That was inherited, not chosen,
+and it turns out to carry as much weight as the upper bound.
+
+| min donor AF | site-wise Nb | clone-blocked Nb | clone-blocked, k=5 |
+|---|---|---|---|
+| 0.02 | 25 | 190 | 80 |
+| 0.03 | 22 | 160 | 80 |
+| 0.05 | 19 | 140 | 40 |
+| 0.10 | 13 | 90 | 40 |
+
+Two cautions on reading that table.
+
+The 0.02 and 0.03 rows are confounded for the blocked fits. Polarisation folds
+frequencies above 0.5, so for a blocked fit the lower bound is also the upper
+bound: a floor of 0.02 is a window of 0.02 to 0.98 on the raw frequency, and
+near-fixed sites re-enter through the fold. That is visible in the site counts,
+4,535 blocked against 3,497 site-wise at a floor of 0.02, where at 0.05 both
+are 2,713. Part of the rise to 190 is the same near-fixed contamination that
+inflated the original estimate.
+
+Within the uncontaminated range the recommended cell is stable, giving 40 at
+both 0.05 and 0.10. But the range tested is narrow, and the site-wise estimate
+moves by a factor of two across the whole sweep.
+
+The principled fix is not a sweep. Seraphin et al. set the floor empirically
+per depth stratum from the error observed at their own monomorphic positions,
+reaching floors of 2 to 34 alternate reads and detectable frequencies of 0.014
+to 0.026. At this cohort's median donor depth of 371, a flat 0.05 demands about
+20 alternate reads, roughly four times their floor at comparable depth. The
+flat cut is therefore discarding variants their calibration says are detectable.
+
+That calibration cannot be reproduced from `results/bb_sites.tsv`. The file
+holds 7,122 positions, 0.16% of the genome, and only called sites, so the
+monomorphic background the method needs was never written out. Their strata
+use 8,863 to 107,279 monomorphic positions each; this table has 578 rows below
+0.02. Producing it means a pipeline change, which was out of scope here.
+
 ## Recommendation
 
 Report the **clone-blocked fit with the donor window at 0.95 and recurrence
@@ -239,6 +278,10 @@ treats thousands of linked sites as independent.
 
 Keep `max_donor_af = 0.95`, the strand filter at 0.10, and recurrence masking
 at k = 5. Drop the 0.75 and 0.50 windows from the analysis.
+
+Treat the lower bound of 0.05 as provisional, not settled. Section 7 shows it
+moves the site-wise estimate by a factor of two, and it has never been
+calibrated against this cohort's own error process.
 
 Fix the primary estimator before looking at any more variants of this grid.
 Every number above is available under several defensible analyses, and
