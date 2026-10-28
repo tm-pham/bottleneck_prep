@@ -6,7 +6,7 @@
 # every site and every pair, because the pipeline flags rather than drops.
 #
 # Once a configuration is settled, promote it:
-#   results/qc/qc_mask.bed   ->  assets/, then params.mask_bed (or a second mask param)
+#   <out_dir>/qc_mask.bed    ->  assets/, then params.mask_bed (or a second mask param)
 #   exclude_pairs            ->  an `exclude` column in assets/pairs_colangeli.tsv
 # Both reruns hit only BUILD_BB_TABLE under -resume; the per-pair counting stays cached.
 #
@@ -14,6 +14,14 @@
 # ------------------------------------------------------------------------------
 
 estimate_r <- "/Users/tm-pham/academia/UoU/EvoEpidemiology/TB_transmission_bottleneck/code/simulation/R/estimate.R"
+
+# Output folder, defined once so a re-run can be redirected in one line.
+# results/qc holds the first pass. results/qc_v2 is the same five
+# configurations re-fitted after three corrections: the recurrence rule is now
+# leave-one-pair-out, the Nb grid reaches 1000 instead of 200, and a pair whose
+# argmax lands on the last grid point is reported as censored rather than as an
+# estimate. Keep both so the two can be compared.
+out_dir <- "../results/qc_v2"
 
 source("as_bb_input.R")
 source("viralbottleneck.R")
@@ -45,8 +53,8 @@ print(head(hot, 10), row.names = FALSE)
 cfg <- qc_config_default(hot, exclude_pairs = "COL_006")
 set.seed(1)                              # the bootstrap resamples pairs
 out <- plot_qc(sites, cfg, mask_bed = hot, exclude_pairs = "COL_006",
-               out_dir = "../results/qc", boot = TRUE, B = 2000)
-write_mask_bed(hot[, c("chrom", "start", "end")], "../results/qc/qc_mask.bed")
+               out_dir = out_dir, boot = TRUE, B = 2000)
+write_mask_bed(hot[, c("chrom", "start", "end")], file.path(out_dir, "qc_mask.bed"))
 cat("\n== estimate by configuration ==\n")
 print(out$cmp, row.names = FALSE)
 
@@ -54,7 +62,7 @@ print(out$cmp, row.names = FALSE)
 # Two thresholds were chosen by hand and both deserve a sensitivity check: the
 # recurrence cutoff k, and the variant-calling threshold.
 sweeps <- plot_qc_sweeps(sites, mask_bed = hot, exclude_pairs = "COL_006",
-                         out_dir = "../results/qc")
+                         out_dir = out_dir)
 cat("\n== recurrence threshold k ==\n")
 print(sweeps$recurrence[, c("config", "n_sites", "nb", "nb_pair_median")],
       row.names = FALSE)
@@ -67,7 +75,7 @@ print(th[, c("config", "threshold", "n_sites", "nb", "nb_pair_median")], row.nam
 # Mtb does not recombine, so the sites separating two strains in a host are one
 # observation about the bottleneck, not many. The site-wise likelihood credits
 # one draw per site, which is what produced the zero-width profile intervals.
-lk <- plot_qc_linkage(sites, cfg, out_dir = "../results/qc", B = 2000)
+lk <- plot_qc_linkage(sites, cfg, out_dir = out_dir, B = 2000)
 cat("\n== estimate by linkage assumption ==\n")
 tab <- lk$linkage
 tab$config <- gsub("\n", " ", tab$config)
