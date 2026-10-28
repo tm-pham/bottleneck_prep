@@ -451,7 +451,30 @@ nb_fit_bb <- function(sites, T = 0.01, min_donor_af = 0.05, max_donor_af = 0.95,
                 nb_pair_max = NA_real_, n_pairs_unbounded = NA_integer_,
                 nb_unbounded = NA, nb_pair = numeric(0))
 
-  if (blocks != "none") sites <- polarize_sites(sites, verbose = FALSE)
+  # polarize_sites() folds every donor frequency above 0.5 down to 1 - af, and
+  # as_bb_input() then tests the folded value, so any max_donor_af >= 0.5 is a
+  # no-op here. The grid in results/filter_grid shows it directly: windows of
+  # 0.50, 0.75, 0.95, 0.99 and 1.00 give identical site counts and identical Nb
+  # in all 16 blocked slices, while the same windows move the site-wise
+  # estimate from 70 to 19.
+  #
+  # This is left standing rather than "fixed", because the folded behaviour is
+  # the defensible one. Which allele is ref and which is alt is fixed by H37Rv
+  # and says nothing about within-host dynamics, so a donor at 0.80 and a donor
+  # at 0.20 are the same observation with the labels swapped; thresholding the
+  # raw value keeps one and drops the other. What max_donor_af is for is
+  # excluding near-monomorphic sites, and once frequencies are folded that job
+  # belongs to min_donor_af. The warning is here so the inertness is loud
+  # rather than silent: a caller who asks for 0.50 and is given 0.95 should be
+  # told, not left to infer it from two identical rows of a sweep.
+  if (blocks != "none") {
+    if (max_donor_af < 1 && max_donor_af >= 0.5) {
+      warning(sprintf(
+        "max_donor_af = %g has no effect when blocks = \"%s\": polarisation folds donor frequencies to <= 0.5 first, so min_donor_af = %g is the operative bound",
+        max_donor_af, blocks, min_donor_af), call. = FALSE)
+    }
+    sites <- polarize_sites(sites, verbose = FALSE)
+  }
   dat <- as_bb_input(sites, min_donor_af = min_donor_af, max_donor_af = max_donor_af,
                      T = T, min_depth = min_depth, exclude_pe_ppe = exclude_pe_ppe,
                      require_donor_call = require_donor_call)

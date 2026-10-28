@@ -48,22 +48,33 @@ at_baseline <- function(d, free) {
   d[keep, ]
 }
 
+# The recurrence axis stores "off" as NA, which as.character() turns into a
+# level factor() cannot hold, so the off setting silently vanished from the
+# panel and from its ordering. Name it and put it first, where "no masking"
+# belongs when the axis runs from loose to tight.
+discrete_axis <- function(v) {
+  if (anyNA(v)) {
+    lv <- c("off", as.character(sort(unique(v[!is.na(v)]))))
+    factor(ifelse(is.na(v), "off", as.character(v)), levels = lv)
+  } else {
+    factor(as.character(v), levels = as.character(sort(unique(v))))
+  }
+}
+
 # One marginal panel: Nb against a single filter axis, three linkage lines.
 # x is discrete because the four axes have incomparable units, and an unbounded
 # fit is drawn hollow so a point that is not an estimate cannot be misread.
-axis_panel <- function(d, free, title, xlab, labels = NULL) {
+axis_panel <- function(d, free, title, xlab) {
   s <- at_baseline(d, free)
   if (!nrow(s)) return(NULL)
-  lv <- sort(unique(s[[free]]), na.last = TRUE)
-  s$x <- factor(as.character(s[[free]]), levels = as.character(lv))
-  if (!is.null(labels)) levels(s$x) <- labels
-  s$solid <- !s$nb_unbounded
+  s$x <- discrete_axis(s[[free]])
+  s$solid <- ifelse(!s$nb_unbounded, "f", "h")
   ggplot(s, aes(x, nb, colour = blocks, group = blocks)) +
     geom_hline(yintercept = 33, linetype = "dashed", colour = pal$ink2, linewidth = 0.3) +
     geom_errorbar(aes(ymin = boot_lo, ymax = boot_hi), width = 0.12, linewidth = 0.5,
                   alpha = 0.7) +
     geom_line(linewidth = 0.7) +
-    geom_point(aes(fill = ifelse(s$solid, "f", "h")), shape = 21, size = 2.6, stroke = 0.9) +
+    geom_point(aes(fill = solid), shape = 21, size = 2.6, stroke = 0.9) +
     scale_colour_manual(values = lk_col, labels = lk_lab, name = NULL) +
     scale_fill_manual(values = c(f = "white", h = "#fcfcfb"), guide = "none") +
     scale_y_log10() +
@@ -74,26 +85,42 @@ axis_panel <- function(d, free, title, xlab, labels = NULL) {
 # Sites surviving each axis, on the same slices as the Nb panels. The question
 # "does it collapse, or does the site set get too thin" needs this beside it.
 sites_panel <- function(d) {
-  axes <- list(
-    list("max_donor_af", "Donor AF window", NULL),
-    list("strand",       "Weaker strand",   NULL),
-    list("recur_k",      "Recurrence k",    NULL),
-    list("threshold",    "Threshold",       NULL))
-  out <- do.call(rbind, lapply(axes, function(a) {
+  axes <- list(list("max_donor_af", "Donor AF window"),
+               list("strand",       "Weaker strand"),
+               list("recur_k",      "Recurrence k"),
+               list("threshold",    "Threshold"))
+
+  # rbind() pools factor levels across the four facets, so a value shared by
+  # two axes takes whichever position it first received. The strand axis has
+  # 0.05 and so does the threshold axis, which pushed the threshold facet into
+  # the order 0.05, 0.005, 0.01, 0.02. Prefixing each level with its axis keeps
+  # the four orderings independent; the prefix is stripped off again at the
+  # axis labels, so it never reaches the figure.
+  lv <- character(0); parts <- list()
+  for (j in seq_along(axes)) {
+    a <- axes[[j]]
     s <- at_baseline(d, a[[1]])
     s <- s[s$blocks == "none", ]
-    if (!nrow(s)) return(NULL)
-    data.frame(axis = a[[2]], x = as.character(s[[a[[1]]]]),
-               n_sites = s$n_sites, n_pairs = s$n_pairs)
-  }))
+    if (!nrow(s)) next
+    f  <- discrete_axis(s[[a[[1]]]])
+    lv <- c(lv, paste0(j, ":", levels(f)))
+    parts[[length(parts) + 1L]] <-
+      data.frame(axis = a[[2]], x = paste0(j, ":", as.character(f)),
+                 n_sites = s$n_sites, stringsAsFactors = FALSE)
+  }
+  out <- do.call(rbind, parts)
   out$axis <- factor(out$axis, levels = vapply(axes, `[[`, "", 2))
+  out$x    <- factor(out$x, levels = lv)
+
   ggplot(out, aes(x, n_sites)) +
     geom_col(fill = pal$aqua, width = 0.65) +
     geom_text(aes(label = n_sites), vjust = -0.35, size = 2.6, colour = pal$ink2) +
     facet_wrap(~axis, scales = "free_x", nrow = 1) +
+    scale_x_discrete(labels = function(z) sub("^[0-9]+:", "", z)) +
     scale_y_continuous(expand = expansion(mult = c(0.02, 0.18))) +
-    labs(title = "E. Sites surviving each filter",
-         subtitle = "Other three axes held at the baseline; site-wise row",
+    labs(title = "G. Sites surviving each filter",
+         subtitle = paste("Other three axes held at the baseline, so the donor",
+                          "window is open and the near-fixed sites are still in"),
          x = NULL, y = "Sites") +
     theme_sweep()
 }
@@ -112,7 +139,7 @@ unbounded_panel <- function(d) {
                  colour = pal$ink) +
     scale_colour_manual(values = lk_col, guide = "none") +
     scale_x_discrete(labels = lk_lab) +
-    labs(title = "F. Pairs that never bound Nb from above",
+    labs(title = "E. Pairs that never bound Nb from above",
          subtitle = sprintf("One point per cell (%d cells); dotted line = all 24 pairs",
                             length(unique(d$cell))),
          x = NULL, y = "Pairs censored of 24") +
@@ -141,9 +168,8 @@ plot_filter_grid <- function(d, out_dir = NULL) {
   b <- axis_panel(d, "strand", "B. Weaker-strand fraction",
                   "min weaker-strand fraction (donor)")
   cc <- axis_panel(d, "recur_k", "C. Recurrence masking",
-                   "positions in >= k other pairs",
-                   labels = c("5", "10", "off"))
-  leg <- axis_panel(d, "threshold", "G. Variant-calling threshold",
+                   "positions in >= k other pairs")
+  leg <- axis_panel(d, "threshold", "F. Variant-calling threshold",
                     "threshold") +
     theme(legend.position = "top", legend.justification = "left")
   panels <- Filter(Negate(is.null), list(a, b, cc, spread_panel(d),

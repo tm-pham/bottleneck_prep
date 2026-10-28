@@ -340,5 +340,34 @@ ok("AF axis holds recurrence at off", all(is.na(fm$recur_k)))
 ft <- at_baseline(g, "threshold")
 ok("threshold axis keeps both thresholds", nrow(ft) == 6)
 
+
+# ------------------------------------------------------------------------------
+# max_donor_af is inert once sites are polarised, and says so
+#
+# polarize_sites() folds donor frequencies above 0.5, so a blocked fit cannot
+# see any window at or above 0.5. That is the right behaviour (ref/alt comes
+# from H37Rv and carries no within-host meaning), but silent inertness is how a
+# sweep ends up reporting five identical rows as though they were five settings.
+# ------------------------------------------------------------------------------
+cat("\n-- max_donor_af under polarisation --\n")
+sq <- qc_sites(sites, af_range = c(0.05, 1), verbose = FALSE)
+w  <- NULL
+r_tight <- withCallingHandlers(
+  nb_fit_bb(sq, T = 0.01, max_donor_af = 0.5, blocks = "cluster"),
+  warning = function(e) { w <<- conditionMessage(e); invokeRestart("muffleWarning") })
+r_open  <- nb_fit_bb(sq, T = 0.01, max_donor_af = 1, blocks = "cluster")
+ok("blocked fit warns that max_donor_af is inert",
+   !is.null(w) && grepl("no effect", w) && grepl("min_donor_af", w))
+ok("blocked fit with 0.5 == blocked fit with 1.0",
+   r_tight$n_sites == r_open$n_sites && identical(r_tight$nb, r_open$nb))
+
+w2 <- NULL
+r_site <- withCallingHandlers(
+  nb_fit_bb(sq, T = 0.01, max_donor_af = 0.5, blocks = "none"),
+  warning = function(e) { w2 <<- conditionMessage(e); invokeRestart("muffleWarning") })
+ok("site-wise fit does not warn", is.null(w2))
+ok("site-wise fit is not inert: 0.5 differs from 1.0",
+   r_site$n_sites != nb_fit_bb(sq, T = 0.01, max_donor_af = 1, blocks = "none")$n_sites)
+
 cat(sprintf("\n%d passed, %d failed\n", pass, fail))
 if (fail > 0) quit(status = 1)
