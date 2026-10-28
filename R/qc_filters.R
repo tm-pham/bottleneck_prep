@@ -424,6 +424,12 @@ nb_grid_wide <- c(1:25, seq(30, 100, by = 5), seq(110, 200, by = 10),
 # `blocks` picks the linkage assumption, see assign_clones(). Anything other
 # than "none" polarises first, so that a block's frequency means something.
 #
+# `ll_margin` sets the identifiability test: a pair is reported as unbounded
+# unless its profile log-likelihood drops by at least this much before the grid
+# ends. Unbounded pairs are counted in n_pairs_unbounded and kept out of
+# nb_pair_median / _min / _max, because an unbounded pair has no upper estimate
+# to average. They remain in nb_pair so a per-pair table can show them.
+#
 # `boot` adds the pair-level bootstrap interval from boot_ci(). Use it. The
 # profile interval reported in nb_lo/nb_hi conditions on every pair sharing one
 # bottleneck size and reflects only within-model noise, so on this data it
@@ -433,7 +439,7 @@ nb_fit_bb <- function(sites, T = 0.01, min_donor_af = 0.05, max_donor_af = 0.95,
                       min_depth = 20, exclude_pe_ppe = TRUE,
                       require_donor_call = TRUE, nb_grid = nb_grid_wide,
                       blocks = c("none", "cluster", "pair"), gap = 0.05,
-                      boot = FALSE, B = 2000, level = 0.95) {
+                      boot = FALSE, B = 2000, level = 0.95, ll_margin = 1.92) {
   blocks <- match.arg(blocks)
   if (!exists("fit_bb")) {
     stop("source code/simulation/R/estimate.R first (fit_bb / summarise_fit)")
@@ -442,8 +448,8 @@ nb_fit_bb <- function(sites, T = 0.01, min_donor_af = 0.05, max_donor_af = 0.95,
                 nb = NA_real_, nb_lo = NA_real_, nb_hi = NA_real_,
                 boot_lo = NA_real_, boot_hi = NA_real_,
                 nb_pair_median = NA_real_, nb_pair_min = NA_real_,
-                nb_pair_max = NA_real_, n_pairs_at_ceiling = NA_integer_,
-                nb_at_bound = NA, nb_pair = numeric(0))
+                nb_pair_max = NA_real_, n_pairs_unbounded = NA_integer_,
+                nb_unbounded = NA, nb_pair = numeric(0))
 
   if (blocks != "none") sites <- polarize_sites(sites, verbose = FALSE)
   dat <- as_bb_input(sites, min_donor_af = min_donor_af, max_donor_af = max_donor_af,
@@ -465,12 +471,26 @@ nb_fit_bb <- function(sites, T = 0.01, min_donor_af = 0.05, max_donor_af = 0.95,
   })
   ci <- if (boot) boot_ci(f, B = B, level = level) else c(lo = NA_real_, hi = NA_real_)
 
-  # A pair whose argmax sits on the last grid point is censored, not estimated:
-  # its data do not bound Nb from above, and reporting the grid edge as a number
-  # would pass a search artefact off as a result. Such pairs are counted in
-  # n_pairs_at_ceiling and kept out of the per-pair summaries.
-  at_bound <- !is.na(nb_pair) & nb_pair >= max(f$nb_grid)
-  ident    <- !is.na(nb_pair) & !at_bound
+  # Identifiability, tested on the profile likelihood rather than on where the
+  # argmax happens to land. A pair bounds Nb from above only if its profile
+  # log-likelihood has fallen by ll_margin before the grid ends; 1.92 is the
+  # 95% chi-square cutoff on one parameter, so a smaller drop means the last
+  # grid point is still inside the interval and arbitrarily large Nb is not
+  # excluded.
+  #
+  # Testing argmax == last grid point, which is what this did first, is far too
+  # weak. In the cluster-blocked fit on unfiltered sites it flags 3 pairs while
+  # 13 are actually unbounded, because a likelihood can peak at a low Nb and
+  # then never fall away: COL_004 peaks at 23 and COL_024 at 9, yet neither
+  # excludes Nb = 1000. Those are identifiability failures that an argmax test
+  # cannot see.
+  gap_end   <- apply(f$ll, 1, function(x)
+                 if (all(is.na(x))) NA_real_ else max(x, na.rm = TRUE) - x[length(x)])
+  unbounded <- !is.na(nb_pair) & !is.na(gap_end) & gap_end < ll_margin
+  ident     <- !is.na(nb_pair) & !unbounded
+
+  pooled_ll  <- colSums(f$ll, na.rm = TRUE)
+  nb_unbound <- (max(pooled_ll) - pooled_ll[length(pooled_ll)]) < ll_margin
 
   list(n_sites            = nrow(dat),
        n_pairs            = length(unique(dat$pair)),
@@ -484,8 +504,8 @@ nb_fit_bb <- function(sites, T = 0.01, min_donor_af = 0.05, max_donor_af = 0.95,
        nb_pair_median     = if (any(ident)) median(nb_pair[ident]) else NA_real_,
        nb_pair_min        = if (any(ident)) min(nb_pair[ident])    else NA_real_,
        nb_pair_max        = if (any(ident)) max(nb_pair[ident])    else NA_real_,
-       n_pairs_at_ceiling = sum(at_bound),
-       nb_at_bound        = isTRUE(r$nb_hat >= max(f$nb_grid)),
+       n_pairs_unbounded  = sum(unbounded),
+       nb_unbounded       = isTRUE(unname(nb_unbound)),
        nb_pair            = nb_pair)
 }
 
@@ -504,8 +524,8 @@ nb_viralbottleneck <- function(sites, variant_calling = 0.05, method = "Beta_bin
        nb = p$transmission_bottleneck_size[1], nb_lo = p$CI_low[1], nb_hi = p$CI_high[1],
        boot_lo = NA_real_, boot_hi = NA_real_,
        nb_pair_median = NA_real_, nb_pair_min = NA_real_, nb_pair_max = NA_real_,
-       n_pairs_at_ceiling = NA_integer_,
-       nb_at_bound = isTRUE(p$transmission_bottleneck_size[1] >= Nbmax),
+       n_pairs_unbounded = NA_integer_,
+       nb_unbounded = isTRUE(p$transmission_bottleneck_size[1] >= Nbmax),
        nb_pair = numeric(0))
 }
 

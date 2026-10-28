@@ -184,17 +184,30 @@ ok("nb_grid_wide extends nb_grid_default rather than replacing it",
    all(nb_grid_default %in% nb_grid_wide) && max(nb_grid_wide) == 1000)
 rn <- nb_fit_bb(sites, nb_grid = nb_grid_default)
 rw <- nb_fit_bb(sites, nb_grid = nb_grid_wide)
-ok("the old grid left 4 pairs on its last point", rn$n_pairs_at_ceiling == 4)
-ok("the wider grid resolves all of them", rw$n_pairs_at_ceiling == 0)
-ok("a censored pair is kept out of the per-pair summary",
+ok("the old grid left 5 pairs unbounded", rn$n_pairs_unbounded == 5)
+ok("the wider grid bounds all of them", rw$n_pairs_unbounded == 0)
+ok("an unbounded pair is kept out of the per-pair summary",
    rn$nb_pair_max < max(nb_grid_default))
 ok("widening the grid does not move the pooled estimate", rn$nb == rw$nb)
-ok("nb_at_bound flags the pooled fit, and it is not at the bound",
-   isFALSE(rw$nb_at_bound))
-# A pair on the last grid point must still appear in nb_pair, so the per-pair
-# table can show it as censored rather than hiding it.
-ok("censored pairs are still listed in nb_pair",
+ok("the pooled fit is bounded on the wide grid", isFALSE(rw$nb_unbounded))
+# Unbounded pairs stay in nb_pair so a per-pair table can show them rather than
+# hide them; only the summary statistics exclude them.
+ok("unbounded pairs are still listed in nb_pair",
    sum(rn$nb_pair >= max(nb_grid_default), na.rm = TRUE) == 4)
+
+# The identifiability test reads the profile likelihood, not the argmax. A
+# likelihood can peak at a low Nb and never fall away, which an argmax test
+# cannot see: in the cluster-blocked fit 3 pairs sit on the last grid point
+# while 13 fail to exclude it.
+rc <- nb_fit_bb(sites, blocks = "cluster")
+ok("cluster-blocked fit: 13 pairs unbounded, far more than sit at the grid end",
+   rc$n_pairs_unbounded == 13 &&
+     sum(rc$nb_pair >= max(nb_grid_wide), na.rm = TRUE) == 3)
+ok("a pair peaking at low Nb can still be unbounded",
+   rc$nb_pair[["COL_024"]] < 20 && rc$n_pairs_unbounded > 3)
+ok("a looser margin cannot flag more pairs than a stricter one",
+   nb_fit_bb(sites, blocks = "cluster", ll_margin = 0.5)$n_pairs_unbounded <=
+     rc$n_pairs_unbounded)
 # Regression: compare_qc() flattens the estimator's list into a data.frame and
 # drops only nb_pair, so every other field has to stay length one.
 ok("compare_qc still flattens to one row per config",
