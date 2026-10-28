@@ -23,7 +23,7 @@
 setwd("/Users/tm-pham/academia/bottleneck_prep/R")
 estimate_r <- "/Users/tm-pham/academia/UoU/EvoEpidemiology/TB_transmission_bottleneck/code/simulation/R/estimate.R"
 source("as_bb_input.R"); source("viralbottleneck.R"); source("site_breakdown.R")
-source("qc_filters.R"); source(estimate_r)
+source("qc_filters.R"); source("sweep_viralbottleneck.R"); source(estimate_r)
 
 pass <- 0L; fail <- 0L
 ok <- function(label, cond) {
@@ -212,6 +212,25 @@ th2 <- compare_qc_threshold(sites, qc_config_default(hot)[c(1, 4)], thresholds =
 ok("flatten_config strips the break", !any(grepl("[\r\n]", flatten_config(th2)$config)))
 ok("sweep tables carry the interval columns",
    all(c("nb_lo", "nb_hi") %in% names(th2)))
+
+# --- per-pair site counts from the sweep wrapper ---
+# The package prints one "<n> sites were used" line per pair, in row order.
+# Summing them and recycling one value reported the all-pairs total against
+# every pair. Needs the package, so skip cleanly without it.
+if (requireNamespace("ViralBottleneck", quietly = TRUE)) {
+  s3 <- sites[sites$pair_id %in% c("COL_001", "COL_002", "COL_003"), ]
+  pp3 <- vb_run_quiet(s3, variant_calling = 0.05, pooled = FALSE, Nbmax = 30)
+  ok("per-pair run returns one row per pair", nrow(pp3) == 3)
+  ok("each pair gets its own site count, not the total",
+     length(unique(pp3$n_sites_used)) == 3 && !anyNA(pp3$n_sites_used))
+  po3 <- vb_run_quiet(s3, variant_calling = 0.05, pooled = TRUE, Nbmax = 30)
+  ok("pooled site count exceeds every per-pair count",
+     po3$n_sites_used[1] > max(pp3$n_sites_used))
+  cat(sprintf("   per-pair sites: %s;  pooled: %d\n",
+              paste(pp3$n_sites_used, collapse = ", "), po3$n_sites_used[1]))
+} else {
+  cat("   ViralBottleneck not installed, skipping sweep-wrapper checks\n")
+}
 
 # ---- linkage: polarisation and clone blocks ----
 

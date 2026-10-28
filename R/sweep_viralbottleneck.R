@@ -22,6 +22,16 @@ library(patchwork)
 # Runs one ViralBottleneck call, keeping the "<n> sites were used" count the
 # package prints. Returns NULL (with a warning) if the package errors, so one
 # bad threshold does not kill the sweep.
+#
+# The package prints one such line per transmission pair, in the same order as
+# the rows it returns, so the counts are assigned element-wise. Summing them
+# and letting one value recycle across every row was the old behaviour, which
+# reported the all-pairs total against each pair: that is why every per-pair
+# row of results/sweep/vb_sweep.tsv carries the pooled figure of 7628.
+#
+# If the number of printed lines does not match the number of rows, the
+# alignment is not trustworthy, so report NA rather than a plausible wrong
+# number.
 vb_run_quiet <- function(sites, variant_calling, pooled, ...) {
   out <- capture.output(
     res <- tryCatch(
@@ -32,8 +42,18 @@ vb_run_quiet <- function(sites, variant_calling, pooled, ...) {
         NULL
       })
   )
-  n_used <- regmatches(out, regexpr("[0-9]+(?= sites were used)", out, perl = TRUE))
-  if (!is.null(res)) res$n_sites_used <- if (length(n_used)) sum(as.integer(n_used)) else NA_integer_
+  if (is.null(res)) return(res)
+  n_used <- as.integer(regmatches(out, regexpr("[0-9]+(?= sites were used)",
+                                               out, perl = TRUE)))
+  if (length(n_used) == nrow(res)) {
+    res$n_sites_used <- n_used
+  } else {
+    warning(sprintf(paste("variant_calling = %s, pooled = %s: %d site counts",
+                          "printed for %d rows, reporting NA"),
+                    variant_calling, pooled, length(n_used), nrow(res)),
+            call. = FALSE)
+    res$n_sites_used <- NA_integer_
+  }
   res
 }
 
