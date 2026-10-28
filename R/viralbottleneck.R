@@ -32,12 +32,25 @@
 # Sites that go to ViralBottleneck: SNVs only, one row per pair x position x
 # alt (multi-allelic sites are collapsed later, in vb_sample_table).
 # Pre-filters are limited to things the package cannot do itself (mask,
-# LoFreq support). Depth and frequency thresholds are passed to the package.
-vb_select_sites <- function(sites, exclude_pe_ppe = TRUE, require_donor_call = TRUE) {
+# LoFreq support, an asymmetric donor-frequency bound). Depth and the
+# minor-allele threshold are passed to the package.
+#
+# max_donor_af is here because the package's variant_calling threshold is
+# symmetric: it keeps a site when min(af, 1 - af) clears the cutoff, so at
+# 0.01 it admits donor frequencies up to 0.99. In this cohort that lets 4412
+# near-fixed sites in, which are fixed differences from H37Rv rather than
+# within-host polymorphisms, and whose donor and recipient frequencies agree
+# to within about one read. The package cannot express "drop the near-fixed
+# end only", so the caller has to. Default 1 keeps today's behaviour; note
+# that any value above 1 - variant_calling has no effect, because the
+# package's own threshold already binds there.
+vb_select_sites <- function(sites, exclude_pe_ppe = TRUE, require_donor_call = TRUE,
+                            max_donor_af = 1) {
   d <- sites
   if (require_donor_call) d <- d[d$called_in_donor, ]
   if (exclude_pe_ppe)     d <- d[!d$mask_pe_ppe, ]
   d <- d[nchar(d$ref) == 1 & nchar(d$alt) == 1, ]           # SNVs only
+  if (max_donor_af < 1) d <- d[!is.na(d$donor_af) & d$donor_af <= max_donor_af, ]
   d
 }
 
@@ -45,8 +58,9 @@ vb_select_sites <- function(sites, exclude_pe_ppe = TRUE, require_donor_call = T
 # the depth filter, with multi-allelic sites reduced to their most supported
 # alt so each pair x site is counted once.
 vb_candidate_sites <- function(sites, min_depth = 20,
-                               exclude_pe_ppe = TRUE, require_donor_call = TRUE) {
-  d <- vb_select_sites(sites, exclude_pe_ppe, require_donor_call)
+                               exclude_pe_ppe = TRUE, require_donor_call = TRUE,
+                               max_donor_af = 1) {
+  d <- vb_select_sites(sites, exclude_pe_ppe, require_donor_call, max_donor_af)
   d <- d[d$donor_depth >= min_depth & d$recipient_depth >= min_depth, ]
   d <- d[order(-d$donor_alt), ]
   d <- d[!duplicated(d[, c("pair_id", "chrom", "pos")]), ]
@@ -77,9 +91,10 @@ vb_sample_table <- function(d, role, segment) {
 
 # Writes the per-sample CSVs into `dir` and returns the Donor/Recipient table.
 write_viralbottleneck_input <- function(sites, dir, pooled = FALSE,
-                                        exclude_pe_ppe = TRUE, require_donor_call = TRUE) {
+                                        exclude_pe_ppe = TRUE, require_donor_call = TRUE,
+                                        max_donor_af = 1) {
   dir.create(dir, showWarnings = FALSE, recursive = TRUE)
-  d <- vb_select_sites(sites, exclude_pe_ppe, require_donor_call)
+  d <- vb_select_sites(sites, exclude_pe_ppe, require_donor_call, max_donor_af)
   if (!nrow(d)) stop("No sites left after filtering.")
   write_one <- function(x, name) {
     write.csv(x, file.path(dir, paste0(name, ".csv")), row.names = FALSE)
@@ -108,6 +123,8 @@ write_viralbottleneck_input <- function(sites, dir, pooled = FALSE,
 #   donor/recipient_depth_threshold  minimum site depth in each host
 #   Nbmax                upper end of the Nb grid; the exact method costs
 #                        ~Nbmax^2 per site, so keep it modest for Mtb
+#   max_donor_af         asymmetric upper bound on donor frequency, which the
+#                        package's symmetric threshold cannot express
 run_viralbottleneck <- function(sites,
                                 method                    = "Beta_binomial_Exact",
                                 variant_calling           = 0.01,
@@ -118,12 +135,14 @@ run_viralbottleneck <- function(sites,
                                 pooled                    = FALSE,
                                 exclude_pe_ppe            = TRUE,
                                 require_donor_call        = TRUE,
+                                max_donor_af              = 1,
                                 keep_dir                  = NULL) {
   if (!requireNamespace("ViralBottleneck", quietly = TRUE)) {
     stop('Install first: remotes::install_github("BowenArchaman/ViralBottleneck")')
   }
   dir <- if (is.null(keep_dir)) tempfile("vb_") else keep_dir
-  pairs_tbl <- write_viralbottleneck_input(sites, dir, pooled, exclude_pe_ppe, require_donor_call)
+  pairs_tbl <- write_viralbottleneck_input(sites, dir, pooled, exclude_pe_ppe,
+                                           require_donor_call, max_donor_af)
 
   old <- setwd(dir)
   on.exit(setwd(old), add = TRUE)

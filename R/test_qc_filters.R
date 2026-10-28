@@ -123,6 +123,26 @@ ok("losses concentrate below 25% donor frequency",
    mean(c0$donor_af < 0.25) < mean((c0$donor_af < 0.25)[!paste(c0$pair_id, c0$pos) %in%
                                                         paste(c1$pair_id, c1$pos)]))
 
+# --- asymmetric donor-frequency bound in the ViralBottleneck path ---
+# The package's variant_calling threshold is symmetric, so it cannot drop the
+# near-fixed end on its own. max_donor_af is the caller's side of that.
+ok("vb_select_sites default is a no-op",
+   identical(nrow(vb_select_sites(sites)), nrow(vb_select_sites(sites, max_donor_af = 1))))
+v95 <- vb_select_sites(sites, max_donor_af = 0.95)
+ok("max_donor_af = 0.95 keeps nothing above 0.95", all(v95$donor_af <= 0.95, na.rm = TRUE))
+ok("max_donor_af = 0.95 drops only the near-fixed end",
+   nrow(v95) == sum(!is.na(vb_select_sites(sites)$donor_af) &
+                      vb_select_sites(sites)$donor_af <= 0.95))
+cand95 <- vb_candidate_sites(sites, 20, max_donor_af = 0.95)
+maf95  <- pmin(cand95$donor_af, 1 - cand95$donor_af)
+ok("vb_candidate_sites threads the bound: 3774 sites at 0.95 and maf >= 0.01",
+   sum(maf95 >= 0.01) == 3774)
+# Above 1 - variant_calling the package's own threshold already binds, so the
+# argument is inert there. This is why the sweep grid must not cross the two.
+c0 <- vb_candidate_sites(sites, 20); m0 <- pmin(c0$donor_af, 1 - c0$donor_af)
+ok("the bound is inert above 1 - variant_calling",
+   sum(m0 >= 0.05) == sum(maf95 >= 0.05))
+
 # --- comparison harness reproduces the ad-hoc numbers from the diagnostics ---
 hot <- recurrent_regions(sites, min_pairs = 5, merge_gap = 500)
 cmp <- compare_qc(sites, qc_config_default(hot))
