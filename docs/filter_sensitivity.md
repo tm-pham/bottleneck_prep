@@ -1,0 +1,171 @@
+# Site filtering and the bottleneck estimate
+
+Sensitivity analysis of the site-selection choices feeding the Nb estimate,
+run entirely from the existing `results/bb_sites.tsv`. The Nextflow pipeline
+was not modified and not re-run.
+
+## Bottom line
+
+**Nb = 33 should not be reported as it stands.** It comes from the one
+configuration in the entire sweep with every filter switched off, and it is
+the highest value of all 28 ViralBottleneck cells. 80% of the sites feeding it
+are fixed differences from H37Rv that carry no bottleneck information.
+
+A number near 33 *is* defensible, but by a different route: the clone-blocked
+fit with recurrence masking lands at **30 to 40**. The agreement is a
+coincidence of two errors cancelling. Omitting the linkage correction pushes
+the estimate down; omitting the artefact filters pushes it up.
+
+The estimate is **not robust to the choice of linkage model**, which moves it
+further than all four site filters combined. It is robust to the strand filter
+and to the variant-calling threshold.
+
+## What was run
+
+| sweep | cells | fits | output |
+|---|---|---|---|
+| ViralBottleneck, pooled and per-pair | 28 | 56 | `results/sweep_vb/vb_grid.tsv` |
+| In-house beta-binomial, crossed grid | 240 | 720 | `results/filter_grid/grid.tsv` |
+
+The in-house grid crosses donor frequency window (1.00, 0.99, 0.95, 0.75,
+0.50) x weaker-strand fraction (0, 0.05, 0.10, 0.20) x recurrence masking
+(off, >= 5 pairs, >= 10 pairs) x variant-calling threshold (0.005, 0.01, 0.02,
+0.05) x linkage (site-wise, clone-blocked, pair-level). Figure:
+`results/filter_grid/filter_grid.png`.
+
+The in-house path is primary because it tests identifiability on the profile
+likelihood and can block sites by clone. ViralBottleneck exposes neither.
+
+## 1. The donor frequency window is the whole story
+
+Of 20,698 called non-PE/PPE sites, 16,530 sit above donor frequency 0.95 and
+12,270 above 0.99. Those are fixed reference differences, not within-host
+polymorphisms, and they dominate the unfiltered site set.
+
+| max_donor_af | sites | site-wise Nb |
+|---|---|---|
+| 1.00 | 19,190 | 70 |
+| 0.99 | 6,973 | 55 |
+| 0.95 | 2,713 | 19 |
+| 0.75 | 2,563 | 19 |
+| 0.50 | 2,348 | 19 |
+
+The window has exactly one job, excluding near-monomorphic sites, and 0.95
+does it. Tightening further removes 365 sites and moves nothing. The brief's
+suggested 0.75 and 0.50 are not worth carrying.
+
+Tightening further is also conceptually wrong. Which allele is ref and which
+is alt is fixed by H37Rv and says nothing about within-host dynamics, so a
+donor at 0.80 and a donor at 0.20 are the same observation with the labels
+swapped. A cap below 0.5 keeps one and drops the other.
+
+This is why the window is inert for every blocked fit: `polarize_sites()`
+folds frequencies above 0.5 first, so any cap at or above 0.5 is a no-op.
+Identical site counts and identical Nb appear in all 16 blocked slices.
+`nb_fit_bb()` now warns rather than returning five identical rows in silence.
+
+## 2. Linkage moves the estimate further than any filter
+
+On the same 2,713 sites, at the same threshold:
+
+| linkage | blocks | Nb | pair bootstrap | pairs censored |
+|---|---|---|---|---|
+| site-wise | 2713 | 19 | 14 to 30 | 0 of 24 |
+| clone-blocked | 36 | 140 | 70 to 200 | 13 of 24 |
+| pair-level | 24 | 110 | 90 to 190 | 15 of 24 |
+
+Mtb does not recombine, so the site-wise fit credits one independent draw per
+site and overstates precision badly. But the blocked fits here are not
+estimates: more than half the pairs never bound Nb from above.
+
+Across the whole grid the site-wise estimate spans 8 to 75, clone-blocked 19
+to 140, pair-level 30 to 150.
+
+## 3. Recurrence masking is what makes the blocked fit identifiable
+
+This was the unexpected result. Masking positions polymorphic in >= 5 other
+pairs, leave-one-pair-out, barely touches the site-wise number but transforms
+the blocked one.
+
+| recurrence | site-wise Nb | clone-blocked Nb | censored (clone) |
+|---|---|---|---|
+| off | 19 | 140 | 13 of 24 |
+| >= 10 pairs | 16 | 30 | 9 of 24 |
+| >= 5 pairs | 15 | 40 | 4 of 24 |
+
+Recurrent positions appear in donor and recipient alike, which reads as
+faithful transmission and pushes Nb up. Removing them both lowers the blocked
+estimate and lets most pairs bound it from above.
+
+## 4. Strand filtering and the calling threshold barely matter
+
+Across weaker-strand fractions of 0, 0.05, 0.10 and 0.20 the site-wise
+estimate moves from 19 to 17, dropping 934 of 2,713 sites. Across
+variant-calling thresholds of 0.005 to 0.05 it stays within 18 to 19. Neither
+axis changes any conclusion. The strand filter is still worth keeping as a
+default, because it is removing sites with a known artefact signature at
+almost no cost to the estimate.
+
+## 5. Joint filtering concentrates the evidence into one pair
+
+This is the main caveat on the tightest settings, and it is not visible in the
+pooled site count.
+
+| | maf 0.95 only | plus strand 0.10 and recurrence k=5 |
+|---|---|---|
+| sites | 2,713 | 694 |
+| median per pair | 102 | 14 |
+| minimum per pair | 62 | 3 |
+| pairs under 10 sites | 0 | 7 |
+| share held by COL_006 | 18% | 54% |
+
+Under joint filtering the site-wise pooled estimate is dominated by COL_006,
+the pair already suspected of mixed infection. The clone-blocked fit is not,
+because COL_006's 377 sites collapse to 2 blocks of the 70. The pair holds 54%
+of the sites and 3% of the evidence. That is an independent argument for
+treating the blocked fit as primary.
+
+## 6. What is not an estimate
+
+A pair whose profile log-likelihood has not fallen by 1.92 before the grid ends
+does not exclude arbitrarily large Nb, and its value is a censored observation.
+Testing where the argmax lands instead is far too weak: a likelihood can peak
+low and never fall away. On unfiltered sites the argmax test flags 3 pairs
+where 13 are genuinely unbounded.
+
+The same undercount affects the ViralBottleneck sweep, which exposes no
+profile. Taking the upper confidence limit at the search bound instead raises
+the censored count in all 28 cells, from 0 to 7 pairs up to 2 to 8.
+
+The search bound itself was raised from 200 to 1000. At 200 four pairs were pinned at the
+bound; at 1000 none is, and the interior maxima land at 260 to 340.
+
+## Recommendation
+
+Report the **clone-blocked fit with the donor window at 0.95 and recurrence
+masking at k = 5**: Nb = 35 to 40, pair bootstrap 21 to 45, with 4 of 24 pairs
+censored and that number stated.
+
+Report the site-wise estimate of 12 to 19 beside it as the lower bound of the
+linkage bracket, never alone, and never as the headline. Do not report a
+profile interval from the site-wise fit; it collapses to a point because it
+treats thousands of linked sites as independent.
+
+Keep `max_donor_af = 0.95`, the strand filter at 0.10, and recurrence masking
+at k = 5. Drop the 0.75 and 0.50 windows from the analysis.
+
+Fix the primary estimator before looking at any more variants of this grid.
+Every number above is available under several defensible analyses, and
+choosing among them after seeing them is how a sensitivity analysis turns into
+a search.
+
+## Reproducing
+
+```sh
+cd R
+Rscript run_filter_grid.R      # 720 fits, ~36 min, resumable
+Rscript run_vb_sweep.R         # 28 ViralBottleneck cells, ~2 h, resumable
+Rscript -e 'source("sweep_viralbottleneck.R"); source("plot_filter_grid.R")
+            plot_filter_grid(read_filter_grid(), "../results/filter_grid")'
+Rscript test_qc_filters.R      # 84 checks
+```
