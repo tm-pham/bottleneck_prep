@@ -304,5 +304,41 @@ d6 <- assign_clones(as_bb_input(s6, min_donor_af=.05, max_donor_af=.95, T=.01), 
 cat(sprintf("   COL_006: %d sites -> %d blocks\n", nrow(d6), n_blocks(d6)))
 ok("COL_006 collapses to a handful of blocks", n_blocks(d6) <= 10)
 
+
+# ------------------------------------------------------------------------------
+# at_baseline(): the slice behind every marginal panel in plot_filter_grid.R
+#
+# This holds three axes at the baseline and frees the fourth. The recurrence
+# axis stores "off" as NA, so a plain == comparison silently drops the off row
+# and every recurrence panel would then be drawn without its own baseline. The
+# NA case is the reason these checks exist.
+# ------------------------------------------------------------------------------
+cat("\n-- at_baseline --\n")
+source("plot_filter_grid.R")
+
+g <- expand.grid(max_donor_af = c(1, 0.95, 0.5), strand = c(0, 0.1),
+                 recur_k = c(NA, 5, 10), threshold = c(0.005, 0.01),
+                 blocks = c("none", "cluster", "pair"),
+                 stringsAsFactors = FALSE)
+g$nb <- seq_len(nrow(g))
+
+bl <- at_baseline(g, character(0))
+ok("at_baseline with no free axis = one row per linkage", nrow(bl) == 3)
+ok("at_baseline picks the off/1.00/0/1% cell",
+   all(bl$max_donor_af == 1 & bl$strand == 0 & is.na(bl$recur_k) & bl$threshold == 0.01))
+
+fr <- at_baseline(g, "recur_k")
+ok("recurrence axis keeps all three settings including off", nrow(fr) == 9)
+ok("recurrence axis keeps the NA row", any(is.na(fr$recur_k)))
+ok("recurrence axis holds the other three fixed",
+   all(fr$max_donor_af == 1 & fr$strand == 0 & fr$threshold == 0.01))
+
+fm <- at_baseline(g, "max_donor_af")
+ok("AF axis keeps all three windows", nrow(fm) == 9 && length(unique(fm$max_donor_af)) == 3)
+ok("AF axis holds recurrence at off", all(is.na(fm$recur_k)))
+
+ft <- at_baseline(g, "threshold")
+ok("threshold axis keeps both thresholds", nrow(ft) == 6)
+
 cat(sprintf("\n%d passed, %d failed\n", pass, fail))
 if (fail > 0) quit(status = 1)
