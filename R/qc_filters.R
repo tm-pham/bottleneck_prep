@@ -15,11 +15,15 @@
 #                   donor carries two strains and the single-source assumption
 #                   behind the estimator fails.
 #
-#   drop_recurrent  the count-based alternative to mask_bed: drop any position
-#                   polymorphic in >= recurrent_min_pairs pairs. Provided for
-#                   comparison. It is circular (the rule is read off the same
-#                   data) and threshold-sensitive, so prefer mask_bed for a
-#                   headline number and use this to show the two agree.
+#   drop_recurrent  the count-based alternative to mask_bed: drop a pair's site
+#                   when >= recurrent_min_pairs OTHER pairs are polymorphic at
+#                   the same position. The count is leave-one-pair-out, so a
+#                   pair's own datum never justifies dropping that pair's datum.
+#                   Still threshold-sensitive, and still read off the same
+#                   cohort, so prefer mask_bed for a headline number and use
+#                   this to show the two agree. recurrent_regions() is not
+#                   leave-one-out and should not be: a region mask is a claim
+#                   about the reference, applied to everyone alike.
 #
 #   min_weaker_strand_frac / min_strand_reads
 #                   drop sites whose donor variant reads sit on one strand.
@@ -257,11 +261,28 @@ qc_sites <- function(sites,
   if (drop_recurrent) {
     d <- vb_candidate_sites(sites, min_depth, exclude_pe_ppe = TRUE, require_donor_call = TRUE)
     d <- d[d$donor_af >= af_range[1] & d$donor_af <= af_range[2], ]
-    np <- tapply(d$pair_id, d$pos, function(x) length(unique(x)))
-    rec <- as.integer(names(np))[np >= recurrent_min_pairs]
-    drop <- sites$pos %in% rec
-    log$dropped_recurrent <- sprintf("%d positions (>= %d pairs), %d rows",
-                                     length(rec), recurrent_min_pairs, sum(drop))
+
+    # Keyed on chrom and pos, matching recurrent_regions(). One chromosome here,
+    # so this changes nothing today, but a bare position would silently pool
+    # across contigs on any multi-contig reference.
+    key_all <- paste(sites$chrom, sites$pos, sep = ":")
+    key_d   <- paste(d$chrom, d$pos, sep = ":")
+
+    # Leave-one-pair-out. The count that decides a row is taken over the OTHER
+    # pairs only, so a pair's own datum never justifies dropping that pair's
+    # datum. Without this the rule is circular: a position polymorphic in
+    # exactly k pairs was dropped for all of them on the strength of a count
+    # they each contributed to.
+    np   <- tapply(d$pair_id, key_d, function(x) length(unique(x)))
+    i    <- match(key_all, names(np))
+    n_at <- ifelse(is.na(i), 0L, as.integer(np)[i])
+    self <- paste(sites$pair_id, key_all) %in% paste(d$pair_id, key_d)
+    loo  <- n_at - as.integer(self)
+
+    drop <- loo >= recurrent_min_pairs
+    log$dropped_recurrent <- sprintf(
+      "%d rows, %d positions (>= %d other pairs polymorphic, leave-one-out)",
+      sum(drop), length(unique(sites$pos[drop])), recurrent_min_pairs)
     sites <- sites[!drop, ]
   }
 

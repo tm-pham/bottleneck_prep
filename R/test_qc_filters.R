@@ -123,6 +123,42 @@ ok("losses concentrate below 25% donor frequency",
    mean(c0$donor_af < 0.25) < mean((c0$donor_af < 0.25)[!paste(c0$pair_id, c0$pos) %in%
                                                         paste(c1$pair_id, c1$pos)]))
 
+# --- recurrence rule: leave-one-pair-out, keyed on chrom and pos ---
+# Synthetic cohort, so the boundary is checked exactly. Position c1:100 is
+# polymorphic in P1..P6; P7 has a row there but outside the band, so it does
+# not contribute. c1:200 is polymorphic in P1,P2 only. c2:100 is polymorphic in
+# P1,P2 only and must not pool with c1:100.
+mk <- function(pair, chrom, pos, af)
+  data.frame(pair_id = pair, chrom = chrom, pos = pos, ref = "A", alt = "G",
+             called_in_donor = TRUE, mask_pe_ppe = FALSE,
+             donor_depth = 100L, recipient_depth = 100L, donor_alt = 20L,
+             donor_af = af, stringsAsFactors = FALSE)
+syn2 <- do.call(rbind, c(
+  lapply(sprintf("P%d", 1:6), mk, chrom = "c1", pos = 100L, af = 0.20),
+  list(mk("P7", "c1", 100L, 0.99)),
+  lapply(c("P1", "P2"),       mk, chrom = "c1", pos = 200L, af = 0.20),
+  lapply(c("P1", "P2"),       mk, chrom = "c2", pos = 100L, af = 0.20)))
+ok("synthetic recurrence cohort built", nrow(syn2) == 11)
+
+r5 <- qc_sites(syn2, drop_recurrent = TRUE, recurrent_min_pairs = 5, verbose = FALSE)
+ok("k=5: the 6 polymorphic pairs each see 5 others and are dropped",
+   !any(r5$chrom == "c1" & r5$pos == 100))
+ok("k=5: c1:200 and c2:100 survive", nrow(r5) == 4)
+r6 <- qc_sites(syn2, drop_recurrent = TRUE, recurrent_min_pairs = 6, verbose = FALSE)
+ok("k=6: leave-one-out keeps the 6 polymorphic pairs, drops the non-contributor",
+   nrow(r6) == 10 && !("P7" %in% r6$pair_id))
+ok("positions on a second chromosome are not pooled",
+   all(c("P1", "P2") %in% r5$pair_id[r5$chrom == "c2"]))
+r7 <- qc_sites(syn2, drop_recurrent = TRUE, recurrent_min_pairs = 7, verbose = FALSE)
+ok("k above the cohort size drops nothing", nrow(r7) == 11)
+
+# Real table: leave-one-out is strictly more permissive than the old
+# position-level count, because a contributing pair now sees one fewer pair.
+qr <- qc_sites(sites, drop_recurrent = TRUE, recurrent_min_pairs = 5,
+               exclude_pairs = "COL_006", verbose = FALSE)
+ok("leave-one-out recurrence keeps 397 sites at k = 5", nb_fit_bb(qr)$n_sites == 397)
+ok("and leaves Nb at 18", nb_fit_bb(qr)$nb == 18)
+
 # --- asymmetric donor-frequency bound in the ViralBottleneck path ---
 # The package's variant_calling threshold is symmetric, so it cannot drop the
 # near-fixed end on its own. max_donor_af is the caller's side of that.
