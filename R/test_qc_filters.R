@@ -76,6 +76,53 @@ ok("recurrent_regions covers all 151 positions, no collateral",
 s2 <- qc_sites(sites, mask_bed = hot0, verbose = FALSE)
 ok("mask removes the recurrent positions", !any(s2$pos %in% hot0$end))
 
+# --- donor strand filter ---
+# Synthetic rows with known strand splits, so the arithmetic is checked exactly
+# rather than inferred from the real table. Fractions are 0, 0.1, 0.2, 0.5 and
+# then a row with no donor variant reads at all.
+syn <- data.frame(chrom = "c", pos = 1:5, pair_id = "P",
+                  donor_alt_fwd = c(10, 9, 8, 5, 0),
+                  donor_alt_rev = c( 0, 1, 2, 5, 0),
+                  stringsAsFactors = FALSE)
+ok("strand filter off by default is a no-op",
+   identical(nrow(qc_sites(syn, verbose = FALSE)), 5L))
+ok("explicit zero thresholds are a no-op",
+   nrow(qc_sites(syn, min_weaker_strand_frac = 0, min_strand_reads = 0,
+                 verbose = FALSE)) == 5)
+r <- qc_sites(syn, min_weaker_strand_frac = 0.10, verbose = FALSE)
+ok("weaker-strand fraction 0.10 drops only the one-strand row",
+   nrow(r) == 4 && !(1 %in% r$pos))
+r <- qc_sites(syn, min_weaker_strand_frac = 0.20, verbose = FALSE)
+ok("fraction 0.20 drops the 0 and 0.1 rows", nrow(r) == 3 && !any(c(1, 2) %in% r$pos))
+r <- qc_sites(syn, min_strand_reads = 2, verbose = FALSE)
+ok("min_strand_reads = 2 keeps rows with >= 2 reads each way",
+   nrow(r) == 3 && identical(sort(r$pos), c(3L, 4L, 5L)))
+ok("a row with no donor variant reads is never dropped on strand grounds",
+   5 %in% qc_sites(syn, min_weaker_strand_frac = 0.5, verbose = FALSE)$pos)
+ok("a fraction above 0.5 is refused rather than dropping everything",
+   inherits(try(qc_sites(syn, min_weaker_strand_frac = 0.6, verbose = FALSE),
+                silent = TRUE), "try-error"))
+ok("a negative read threshold is refused",
+   inherits(try(qc_sites(syn, min_strand_reads = -1, verbose = FALSE),
+                silent = TRUE), "try-error"))
+
+# On the real table the filter must leave nothing below the threshold behind,
+# and what it removes must sit at low donor frequency, where the skew is.
+sf <- qc_sites(sites, min_weaker_strand_frac = 0.10, verbose = FALSE)
+tot_f <- sf$donor_alt_fwd + sf$donor_alt_rev
+wk_f  <- pmin(sf$donor_alt_fwd, sf$donor_alt_rev)
+ok("no surviving site has under 10% of donor variant reads on the weaker strand",
+   all(wk_f[tot_f > 0] / tot_f[tot_f > 0] >= 0.10))
+cand <- function(x) { d <- vb_candidate_sites(x, 20); d[d$donor_af >= 0.01 & d$donor_af <= 0.99, ] }
+c0 <- cand(sites); c1 <- cand(sf)
+lost <- nrow(c0) - nrow(c1)
+cat(sprintf("   strand 10%%: %d -> %d candidate sites (%d lost)\n", nrow(c0), nrow(c1), lost))
+ok("the strand filter removes candidate sites but not all of them",
+   lost > 0 && nrow(c1) > 0.5 * nrow(c0))
+ok("losses concentrate below 25% donor frequency",
+   mean(c0$donor_af < 0.25) < mean((c0$donor_af < 0.25)[!paste(c0$pair_id, c0$pos) %in%
+                                                        paste(c1$pair_id, c1$pos)]))
+
 # --- comparison harness reproduces the ad-hoc numbers from the diagnostics ---
 hot <- recurrent_regions(sites, min_pairs = 5, merge_gap = 500)
 cmp <- compare_qc(sites, qc_config_default(hot))

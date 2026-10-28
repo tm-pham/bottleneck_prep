@@ -21,6 +21,18 @@
 #                   data) and threshold-sensitive, so prefer mask_bed for a
 #                   headline number and use this to show the two agree.
 #
+#   min_weaker_strand_frac / min_strand_reads
+#                   drop sites whose donor variant reads sit on one strand.
+#                   A real variant is sampled by reads in both orientations, so
+#                   all-on-one-strand support is the signature of a systematic
+#                   caller or alignment error. In this cohort 62% of donor sites
+#                   at 1-5% frequency have every variant read on one strand, and
+#                   that holds at 60% among the 967 such sites with at least
+#                   five variant reads, where one-strandedness is not forced by
+#                   low counts. Reported Mtb within-host work uses a 10% weaker-
+#                   strand fraction; min_strand_reads is the simpler "at least k
+#                   reads each way" form. Both default to off.
+#
 # Interval convention matches bin/build_bb_table.R exactly: a BED line covers
 # (start, end], so a single position p is start = p - 1, end = p. Keeping the
 # convention identical means an R-side mask and the same BED handed to
@@ -180,8 +192,8 @@ recurrent_regions <- function(sites,
 # mask_bed may be a path or a data frame from recurrent_regions().
 #
 # Order matters and is fixed here: pairs are dropped first, then regions, then
-# the recurrence rule. So drop_recurrent counts pairs over the sites that
-# survive exclude_pairs, not over the full table. That is the defensible order,
+# the strand filter, then the recurrence rule. So drop_recurrent counts pairs
+# over the sites that survive the earlier switches, not over the full table. That is the defensible order,
 # because the rule should describe the set being analysed, but it does make the
 # count-based rule depend on which pairs you excluded. It is another reason to
 # prefer a fixed region mask for the headline number.
@@ -192,9 +204,19 @@ qc_sites <- function(sites,
                      recurrent_min_pairs = 5,
                      af_range            = c(0.05, 0.95),
                      min_depth           = 20,
+                     min_weaker_strand_frac = 0,
+                     min_strand_reads       = 0,
                      verbose             = TRUE) {
   n0 <- nrow(sites); p0 <- length(unique(sites$pair_id))
   log <- list()
+
+  # The weaker strand cannot hold more than half the reads, so anything above
+  # 0.5 would silently drop every site. Fail loudly instead.
+  if (min_weaker_strand_frac < 0 || min_weaker_strand_frac > 0.5) {
+    stop("min_weaker_strand_frac must be in [0, 0.5]; the weaker strand cannot ",
+         "carry more than half of the variant reads")
+  }
+  if (min_strand_reads < 0) stop("min_strand_reads must be >= 0")
 
   if (!is.null(exclude_pairs) && length(exclude_pairs)) {
     unknown <- setdiff(exclude_pairs, unique(sites$pair_id))
@@ -212,6 +234,23 @@ qc_sites <- function(sites,
     drop <- in_mask(sites$chrom, sites$pos, bed)
     log$masked_regions <- sprintf("%d regions, %d rows, %d positions",
                                   nrow(bed), sum(drop), length(unique(sites$pos[drop])))
+    sites <- sites[!drop, ]
+  }
+
+  if (min_weaker_strand_frac > 0 || min_strand_reads > 0) {
+    fwd <- suppressWarnings(as.numeric(sites$donor_alt_fwd))
+    rev <- suppressWarnings(as.numeric(sites$donor_alt_rev))
+    tot <- fwd + rev
+    weaker <- pmin(fwd, rev)
+    # A row with no donor variant reads carries no strand evidence either way,
+    # so the filter passes it over; the donor frequency window removes it.
+    testable <- !is.na(tot) & tot > 0
+    drop <- testable & (weaker / tot < min_weaker_strand_frac |
+                        weaker < min_strand_reads)
+    log$strand_filtered <- sprintf(
+      "weaker strand < %g of reads or < %g reads: %d rows, %d positions",
+      min_weaker_strand_frac, min_strand_reads,
+      sum(drop), length(unique(sites$pos[drop])))
     sites <- sites[!drop, ]
   }
 
