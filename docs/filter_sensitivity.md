@@ -97,6 +97,11 @@ Recurrent positions appear in donor and recipient alike, which reads as
 faithful transmission and pushes Nb up. Removing them both lowers the blocked
 estimate and lets most pairs bound it from above.
 
+Read this together with section 5. The rule drops 1,985 of 2,713 rows, and it
+drops them very unevenly across pairs, so the site-wise column above is
+resting on a site set that is half COL_006 by the last row. The blocked column
+is not, which is why it is the one being recommended.
+
 ## 4. Strand filtering and the calling threshold barely matter
 
 Across weaker-strand fractions of 0, 0.05, 0.10 and 0.20 the site-wise
@@ -111,16 +116,23 @@ almost no cost to the estimate.
 This is the main caveat on the tightest settings, and it is not visible in the
 pooled site count.
 
-| | maf 0.95 only | plus strand 0.10 and recurrence k=5 |
-|---|---|---|
-| sites | 2,713 | 694 |
-| median per pair | 102 | 14 |
-| minimum per pair | 62 | 3 |
-| pairs under 10 sites | 0 | 7 |
-| share held by COL_006 | 18% | 54% |
+| | maf 0.95 only | plus recurrence k=5 | plus strand 0.10 |
+|---|---|---|---|
+| sites | 2,713 | 768 | 694 |
+| median per pair | 102 | 15 | 14 |
+| minimum per pair | 62 | 3 | 3 |
+| pairs under 10 sites | 0 | 7 | 7 |
+| share held by COL_006 | 18% | 50% | 54% |
 
-Under joint filtering the site-wise pooled estimate is dominated by COL_006,
-the pair already suspected of mixed infection. The clone-blocked fit is not,
+Recurrence masking does nearly all of this on its own; the strand filter adds
+four points. The rule removes 81 of COL_006's 499 sites, 16%, and 1,827 of the
+other 23 pairs' 2,214, 83%. The asymmetry is by construction rather than by
+accident: the rule keeps positions polymorphic in few pairs, and a mixed
+infection is exactly a pair whose variants sit at positions no other pair
+shares.
+
+So under recurrence masking the site-wise pooled estimate is dominated by
+COL_006, the pair already suspected of mixed infection. The clone-blocked fit is not,
 because COL_006's 377 sites collapse to 2 blocks of the 70. The pair holds 54%
 of the sites and 3% of the evidence. That is an independent argument for
 treating the blocked fit as primary.
