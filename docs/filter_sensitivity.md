@@ -97,6 +97,32 @@ Recurrent positions appear in donor and recipient alike, which reads as
 faithful transmission and pushes Nb up. Removing them both lowers the blocked
 estimate and lets most pairs bound it from above.
 
+### Why these positions are believed to be artefacts
+
+The rule rests on the premise that a real within-host variant should almost
+never land on the same base in unrelated households, so a position recurring
+across pairs is an artefact. Two signals independent of the recurrence count
+support it.
+
+They carry a strand signature that pair-unique positions do not. Donor sites
+with at least 5 variant reads:
+
+| position seen in | sites | median weaker-strand fraction | one strand only |
+|---|---|---|---|
+| 1 pair | 581 | 0.42 | 5% |
+| 2 to 4 pairs | 142 | 0.22 | 23% |
+| 5 to 19 pairs | 1,221 | 0.25 | 15% |
+| 20 or more pairs | 764 | 0.28 | 37% |
+
+A real heterozygous variant should sit near 0.5, which is where the
+pair-unique positions sit. The most recurrent ones are seven times more likely
+to rest on a single strand.
+
+They are also clustered rather than scattered. The 151 positions fall into 57
+groups at 500 bp with a median gap of 21 bp, and the largest group holds 34 of
+them. Convergent selection at distinct loci would not look like this; local
+mismapping does.
+
 Read this together with section 5. The rule drops 1,985 of 2,713 rows, and it
 drops them very unevenly across pairs, so the site-wise column above is
 resting on a site set that is half COL_006 by the last row. The blocked column
