@@ -123,6 +123,54 @@ groups at 500 bp with a median gap of 21 bp, and the largest group holds 34 of
 them. Convergent selection at distinct loci would not look like this; local
 mismapping does.
 
+### Independent replication in another cohort
+
+Seraphin et al., a Ghanaian cohort of 83 patients (bioRxiv 2026.05.27.727477),
+apply the same idea under the name "candidate band recurrence mask", for the
+same stated reason: positions recurring across unrelated patients at
+intermediate frequency, dispersed across many genes, read as systematic
+reference-mapping discordance rather than shared biology. They mask positions
+recurrent in at least 10 patients and list the 45 in their Table S3.
+
+Those 45 overlap ours heavily, which is strong evidence given that the two
+cohorts share no patients and sit on different continents.
+
+| | count |
+|---|---|
+| their masked positions | 45 |
+| present at all among our 788 candidate positions | 25 |
+| of those, flagged by our rule as well | 20 |
+| our 151 within 150 bp of one of theirs | 56 |
+| our recurrent observations those 56 carry | 827 of 1,985 |
+
+Three of our five largest clusters land on loci they name. Our 34-position
+cluster at 2,631,495 to 2,631,977 contains their plcA position. Our
+9-position cluster at 2,266,487 to 2,266,624 sits among their three Rv2020c
+positions. Our 7-position cluster beginning at 1,612,595 starts 10 bp after
+their Rv1435c position. That also settles the convergent-selection
+alternative for these loci without needing a local annotation.
+
+Three things they do that this analysis does not:
+
+- They exclude resistance-associated genes from masking, so drug-driven
+  recurrence is retained. We have no annotation and cannot.
+- They de-cluster within a sample, dropping any variant within 20 bp of
+  another in the same specimen, and exclude specimens where at least 80% of
+  calls are clustered. Our median gap between recurrent positions is 21 bp,
+  right at that threshold, and we do neither.
+- They set the detection floor empirically per depth stratum from their own
+  monomorphic sites rather than using one flat frequency cut.
+
+One thing we do that they do not: leave-one-out. Their rule counts every
+patient including the one being judged. At 83 patients and a cutoff of 10 that
+is a minor effect; at 24 pairs and a cutoff of 5 it is not.
+
+Scale is the caution. They mask 45 positions and remove about a third of
+candidate calls; we mask 151 and remove 73% of observations. Their cutoff is
+12% of their cohort and ours is 21% of ours, so our bar is proportionally
+higher and yet takes far more data, because our recurrent positions are much
+denser, averaging 13 of 24 pairs each.
+
 Read this together with section 5. The rule drops 1,985 of 2,713 rows, and it
 drops them very unevenly across pairs, so the site-wise column above is
 resting on a site set that is half COL_006 by the last row. The blocked column
