@@ -179,6 +179,27 @@ c0 <- vb_candidate_sites(sites, 20); m0 <- pmin(c0$donor_af, 1 - c0$donor_af)
 ok("the bound is inert above 1 - variant_calling",
    sum(m0 >= 0.05) == sum(maf95 >= 0.05))
 
+# --- Nb search bound: wider grid, and the bound treated as censoring ---
+ok("nb_grid_wide extends nb_grid_default rather than replacing it",
+   all(nb_grid_default %in% nb_grid_wide) && max(nb_grid_wide) == 1000)
+rn <- nb_fit_bb(sites, nb_grid = nb_grid_default)
+rw <- nb_fit_bb(sites, nb_grid = nb_grid_wide)
+ok("the old grid left 4 pairs on its last point", rn$n_pairs_at_ceiling == 4)
+ok("the wider grid resolves all of them", rw$n_pairs_at_ceiling == 0)
+ok("a censored pair is kept out of the per-pair summary",
+   rn$nb_pair_max < max(nb_grid_default))
+ok("widening the grid does not move the pooled estimate", rn$nb == rw$nb)
+ok("nb_at_bound flags the pooled fit, and it is not at the bound",
+   isFALSE(rw$nb_at_bound))
+# A pair on the last grid point must still appear in nb_pair, so the per-pair
+# table can show it as censored rather than hiding it.
+ok("censored pairs are still listed in nb_pair",
+   sum(rn$nb_pair >= max(nb_grid_default), na.rm = TRUE) == 4)
+# Regression: compare_qc() flattens the estimator's list into a data.frame and
+# drops only nb_pair, so every other field has to stay length one.
+ok("compare_qc still flattens to one row per config",
+   nrow(compare_qc(sites, list(a = list(), b = list(exclude_pairs = "COL_006")))) == 2)
+
 # --- comparison harness reproduces the ad-hoc numbers from the diagnostics ---
 hot <- recurrent_regions(sites, min_pairs = 5, merge_gap = 500)
 cmp <- compare_qc(sites, qc_config_default(hot))

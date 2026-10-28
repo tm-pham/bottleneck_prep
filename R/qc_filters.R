@@ -408,6 +408,17 @@ assign_clones <- function(dat, method = c("none", "cluster", "pair"), gap = 0.05
 n_blocks <- function(dat) length(unique(dat$clone))
 
 
+# nb_grid_default in estimate.R stops at 200, and that bound was binding: four
+# pairs sat on it in the site-wise fit. It is not a property of the estimator,
+# just a grid that was chosen before the near-fixed sites were understood.
+#
+# This extends the same spacing philosophy rather than going dense: fine where
+# Nb is resolvable, coarse where it is not. 72 points to 1000 against 50 to 200,
+# which costs about 4.6s per fit instead of 1.0s. A dense 1:1000 grid gives the
+# same answers and takes 155s, so it is not worth it.
+nb_grid_wide <- c(1:25, seq(30, 100, by = 5), seq(110, 200, by = 10),
+                  seq(220, 400, by = 20), seq(450, 1000, by = 50))
+
 # Beta-binomial estimator from code/simulation/R/estimate.R.
 #
 # `blocks` picks the linkage assumption, see assign_clones(). Anything other
@@ -420,7 +431,7 @@ n_blocks <- function(dat) length(unique(dat$clone))
 # unit that actually replicates.
 nb_fit_bb <- function(sites, T = 0.01, min_donor_af = 0.05, max_donor_af = 0.95,
                       min_depth = 20, exclude_pe_ppe = TRUE,
-                      require_donor_call = TRUE, nb_grid = NULL,
+                      require_donor_call = TRUE, nb_grid = nb_grid_wide,
                       blocks = c("none", "cluster", "pair"), gap = 0.05,
                       boot = FALSE, B = 2000, level = 0.95) {
   blocks <- match.arg(blocks)
@@ -432,7 +443,7 @@ nb_fit_bb <- function(sites, T = 0.01, min_donor_af = 0.05, max_donor_af = 0.95,
                 boot_lo = NA_real_, boot_hi = NA_real_,
                 nb_pair_median = NA_real_, nb_pair_min = NA_real_,
                 nb_pair_max = NA_real_, n_pairs_at_ceiling = NA_integer_,
-                nb_pair = numeric(0))
+                nb_at_bound = NA, nb_pair = numeric(0))
 
   if (blocks != "none") sites <- polarize_sites(sites, verbose = FALSE)
   dat <- as_bb_input(sites, min_donor_af = min_donor_af, max_donor_af = max_donor_af,
@@ -454,6 +465,13 @@ nb_fit_bb <- function(sites, T = 0.01, min_donor_af = 0.05, max_donor_af = 0.95,
   })
   ci <- if (boot) boot_ci(f, B = B, level = level) else c(lo = NA_real_, hi = NA_real_)
 
+  # A pair whose argmax sits on the last grid point is censored, not estimated:
+  # its data do not bound Nb from above, and reporting the grid edge as a number
+  # would pass a search artefact off as a result. Such pairs are counted in
+  # n_pairs_at_ceiling and kept out of the per-pair summaries.
+  at_bound <- !is.na(nb_pair) & nb_pair >= max(f$nb_grid)
+  ident    <- !is.na(nb_pair) & !at_bound
+
   list(n_sites            = nrow(dat),
        n_pairs            = length(unique(dat$pair)),
        n_blocks           = n_blocks(dat),
@@ -463,17 +481,18 @@ nb_fit_bb <- function(sites, T = 0.01, min_donor_af = 0.05, max_donor_af = 0.95,
        nb_hi              = r$nb_upper,
        boot_lo            = unname(ci[["lo"]]),
        boot_hi            = unname(ci[["hi"]]),
-       nb_pair_median     = median(nb_pair, na.rm = TRUE),
-       nb_pair_min        = suppressWarnings(min(nb_pair, na.rm = TRUE)),
-       nb_pair_max        = suppressWarnings(max(nb_pair, na.rm = TRUE)),
-       n_pairs_at_ceiling = sum(nb_pair >= max(f$nb_grid), na.rm = TRUE),
+       nb_pair_median     = if (any(ident)) median(nb_pair[ident]) else NA_real_,
+       nb_pair_min        = if (any(ident)) min(nb_pair[ident])    else NA_real_,
+       nb_pair_max        = if (any(ident)) max(nb_pair[ident])    else NA_real_,
+       n_pairs_at_ceiling = sum(at_bound),
+       nb_at_bound        = isTRUE(r$nb_hat >= max(f$nb_grid)),
        nb_pair            = nb_pair)
 }
 
 # ViralBottleneck package, pooled run. Reported fields match nb_fit_bb where
 # they exist; the per-pair fields need pooled = FALSE and are left NA.
 nb_viralbottleneck <- function(sites, variant_calling = 0.05, method = "Beta_binomial_Exact",
-                               min_depth = 20, Nbmax = 200,
+                               min_depth = 20, Nbmax = 1000,
                                boot = FALSE, B = NULL, blocks = NULL, gap = NULL, ...) {
   res <- run_viralbottleneck(sites, method = method, variant_calling = variant_calling,
                              donor_depth_threshold = min_depth,
@@ -485,7 +504,9 @@ nb_viralbottleneck <- function(sites, variant_calling = 0.05, method = "Beta_bin
        nb = p$transmission_bottleneck_size[1], nb_lo = p$CI_low[1], nb_hi = p$CI_high[1],
        boot_lo = NA_real_, boot_hi = NA_real_,
        nb_pair_median = NA_real_, nb_pair_min = NA_real_, nb_pair_max = NA_real_,
-       n_pairs_at_ceiling = NA_integer_, nb_pair = numeric(0))
+       n_pairs_at_ceiling = NA_integer_,
+       nb_at_bound = isTRUE(p$transmission_bottleneck_size[1] >= Nbmax),
+       nb_pair = numeric(0))
 }
 
 # Configuration names carry a line break so they wrap on a figure axis. That

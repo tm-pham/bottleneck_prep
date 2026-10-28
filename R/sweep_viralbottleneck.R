@@ -135,7 +135,7 @@ plot_pooled_nb <- function(sw) {
 }
 
 # B. Per-pair Nb across thresholds (grey), with the pooled estimate (blue).
-plot_per_pair_nb <- function(sw, Nbmax = 200) {
+plot_per_pair_nb <- function(sw, Nbmax = 1000) {
   pp <- sw[sw$pair_id != "pooled", ]
   po <- sw[sw$pair_id == "pooled", ]
   if (!nrow(pp)) return(NULL)
@@ -184,7 +184,7 @@ plot_af_scatter <- function(comp) {
 }
 
 # Builds all panels, saves them to out_dir (if given) and returns the figure.
-plot_sweep <- function(sw, sites, out_dir = NULL, min_depth = 20, Nbmax = 200) {
+plot_sweep <- function(sw, sites, out_dir = NULL, min_depth = 20, Nbmax = 1000) {
   thresholds <- sort(unique(sw$variant_calling))
   comp <- sweep_site_composition(sites, thresholds, min_depth)
   panels <- Filter(Negate(is.null), list(plot_pooled_nb(sw), plot_per_pair_nb(sw, Nbmax),

@@ -121,8 +121,13 @@ write_viralbottleneck_input <- function(sites, dir, pooled = FALSE,
 #   variant_calling      donor minor-allele threshold AND recipient calling
 #                        threshold T (the package uses one value for both)
 #   donor/recipient_depth_threshold  minimum site depth in each host
-#   Nbmax                upper end of the Nb grid; the exact method costs
-#                        ~Nbmax^2 per site, so keep it modest for Mtb
+#   Nbmax                upper end of the Nb grid, defaulting to the package's
+#                        own 1000 rather than the 200 that used to be set here.
+#                        The exact method costs ~Nbmax^2 per site: measured at
+#                        56s per pooled run on 7628 sites at 200 and about 10
+#                        minutes at 1000, so use the in-house estimator for a
+#                        grid and this one for confirmatory cells. A pair
+#                        returning exactly Nbmax is censored, not estimated.
 #   max_donor_af         asymmetric upper bound on donor frequency, which the
 #                        package's symmetric threshold cannot express
 run_viralbottleneck <- function(sites,
@@ -131,7 +136,7 @@ run_viralbottleneck <- function(sites,
                                 donor_depth_threshold     = 20,
                                 recipient_depth_threshold = 20,
                                 Nbmin                     = 1,
-                                Nbmax                     = 200,
+                                Nbmax                     = 1000,
                                 pooled                    = FALSE,
                                 exclude_pe_ppe            = TRUE,
                                 require_donor_call        = TRUE,
