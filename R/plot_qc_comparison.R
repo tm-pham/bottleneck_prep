@@ -68,7 +68,7 @@ plot_qc_pooled <- function(cmp) {
 
 # B. Per-pair estimates. Emphasis form: every pair recedes to grey, the pooled
 # estimate carries the accent, because the point is the spread around it.
-plot_qc_per_pair <- function(pp, cmp, Nbmax = 200) {
+plot_qc_per_pair <- function(pp, cmp, Nbmax = 1000) {
   lv <- cmp$config
   pp$config <- factor(pp$config, levels = lv)
   po <- data.frame(config = factor(cmp$config, levels = lv), nb = cmp$nb)
@@ -220,7 +220,7 @@ plot_mixture_spectrum <- function(sites, pair, hot, af_range = c(0.05, 0.95),
 
 # Builds both figures, writes them and the numbers behind them to out_dir.
 plot_qc <- function(sites, configs, mask_bed, exclude_pairs = NULL,
-                    out_dir = NULL, estimator = nb_fit_bb, Nbmax = 200,
+                    out_dir = NULL, estimator = nb_fit_bb, Nbmax = 1000,
                     boot = TRUE, B = 2000, ...) {
   cmp <- compare_qc(sites, configs, estimator = estimator, boot = boot, B = B, ...)
   pp  <- compare_qc_per_pair(sites, configs, estimator = estimator, boot = FALSE, ...)
