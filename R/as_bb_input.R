@@ -8,10 +8,17 @@
 # re-running Nextflow:
 #
 #   min_donor_af / max_donor_af   which donor iSNVs count as "polymorphic"
-#   T                             recipient calling threshold. Recipient counts
-#                                 with k/n < T are set to 0 (censored), matching
-#                                 the threshold correction in site_loglik(): pass
-#                                 the SAME T to fit_bb().
+#   censor, T                     how a recipient count becomes "not detected"
+#                                 (k_R = 0), which fit_bb()'s threshold
+#                                 correction then accounts for:
+#       censor = "flat" (default)   counts with k/n < T are zeroed: one
+#                                   frequency at every depth, the standard
+#                                   approach. Pass the SAME T to fit_bb().
+#       censor = "floor"            counts below recipient_k_min (from
+#                                   call_sites() with a calibrated floor) are
+#                                   zeroed, and the limit is written out as
+#                                   k_min_R. fit_bb() picks that column up by
+#                                   itself; leave its T at 0.
 #   min_depth                     required in BOTH donor and recipient; sites
 #                                 failing it are dropped, not recorded as zero
 #   exclude_pe_ppe                drop sites flagged by the PE/PPE mask
@@ -27,10 +34,17 @@
 #   source("code/bottleneck_prep/R/as_bb_input.R")
 #   source("code/bottleneck_prep/R/calibrate_floor.R")
 #   sites <- read_bb_sites("path/to/results/bb_sites.tsv")
+#
+#   # default: flat frequency threshold on both sides
+#   sites <- call_sites(sites, 0.02)            # donor calls at >= 2%
+#   dat   <- as_bb_input(sites, T = 0.02)       # recipient censored below 2%
+#   fit   <- fit_bb(dat, T = 0.02)              # the SAME T
+#
+#   # option: calibrated floor on both sides
 #   fl    <- calibrate_floor(read_error_hist("path/to/results/error_hist.tsv"))
 #   sites <- call_sites(sites, fl)
-#   dat   <- as_bb_input(sites, T = 0.01)
-#   fit   <- fit_bb(dat, T = 0.01)
+#   dat   <- as_bb_input(sites, censor = "floor")
+#   fit   <- fit_bb(dat)                        # uses dat$k_min_R; T stays 0
 #   summarise_fit(fit)
 # ------------------------------------------------------------------------------
 
@@ -57,9 +71,18 @@ as_bb_input <- function(sites,
                         min_donor_af       = 0.01,
                         max_donor_af       = 0.99,
                         T                  = 0.01,
+                        censor             = c("flat", "floor"),
                         min_depth          = 20,
                         exclude_pe_ppe     = TRUE,
                         require_donor_call = TRUE) {
+  censor <- match.arg(censor)
+  if (censor == "floor") {
+    if (!missing(T)) stop("censor = \"floor\" sets the threshold per site; drop T", call. = FALSE)
+    if (is.null(sites$recipient_k_min)) {
+      stop("censor = \"floor\" needs recipient_k_min: run call_sites(sites, ",
+           "calibrate_floor(...)) first", call. = FALSE)
+    }
+  }
   d <- sites
   if (require_donor_call) { need_calls(d); d <- d[d$called_in_donor, ] }
   if (exclude_pe_ppe)     d <- d[!d$mask_pe_ppe, ]
@@ -67,9 +90,13 @@ as_bb_input <- function(sites,
   d <- d[d$donor_af >= min_donor_af & d$donor_af <= max_donor_af, ]
 
   k_R <- d$recipient_alt
-  k_R[d$recipient_alt / d$recipient_depth < T] <- 0L   # censor below threshold
+  if (censor == "flat") {
+    k_R[d$recipient_alt / d$recipient_depth < T] <- 0L       # below T: not detected
+  } else {
+    k_R[d$recipient_alt < d$recipient_k_min] <- 0L           # below the floor
+  }
 
-  data.frame(
+  out <- data.frame(
     pair = d$pair_id,
     pos  = d$pos,
     alt  = d$alt,
@@ -78,6 +105,8 @@ as_bb_input <- function(sites,
     n_R  = as.integer(d$recipient_depth),
     stringsAsFactors = FALSE
   )
+  if (censor == "floor") out$k_min_R <- as.integer(d$recipient_k_min)
+  out
 }
 
 # Sites per pair surviving the filters: check this before fitting anything.

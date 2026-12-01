@@ -110,14 +110,24 @@ dat   <- as_bb_input(sites, T = 0.02, min_depth = 20,
 bb_site_counts(dat)          # sites per pair after filtering
 fit   <- fit_bb(dat, T = 0.02)                    # use the SAME T in both calls
 summarise_fit(fit)
+
+# option: calibrated floor on both sides
+fl    <- calibrate_floor(read_error_hist("code/bottleneck_prep/results/colangeli/error_hist.tsv"))
+sites <- call_sites(sites, fl)
+dat   <- as_bb_input(sites, censor = "floor", min_depth = 20)
+fit   <- fit_bb(dat)                              # reads the per-site limit from dat$k_min_R
 ```
 
 `as_bb_input()` does the following:
 
 - keeps donor-called sites only (the Sobel Leonard definition);
 - requires `min_depth` in **both** hosts, dropping failing sites rather than recording them as zero;
-- sets recipient counts below T to 0 so `fit_bb()`'s threshold correction applies;
+- records a recipient count below the cutoff as 0 ("not detected"): below T with `censor = "flat"`, below `recipient_k_min` with `censor = "floor"`. In floor mode the per-site cutoff is written out as `k_min_R`;
 - uses the re-counted donor frequency as `nu_D`.
+
+`fit_bb()` accounts for that zeroing (the threshold correction): a site recorded as 0 means "fewer reads than the cutoff", not "no reads". It uses T, or the `k_min_R` column when present, and refuses input where the data were zeroed with a different cutoff than it was told. With T, results are identical to the earlier code.
+
+In simulations with overdispersed error (`R/test_threshold_modes.R`, and a 20-replicate comparison at depths 50–1000× and 20–150×), flat 1%, flat 3% and the calibrated floor for the recipient gave nearly the same Nb (median 5 for truth 5; 20–22 for truth 20), as long as the estimator was told the same cutoff the data were zeroed with. Donor calling was not varied in those simulations.
 
 ## Known simplifications
 
