@@ -5,13 +5,16 @@
 # Combines the per-pair outputs of COUNT_PAIR into:
 #   bb_sites.tsv        one row per pair x site x alt allele
 #   bb_pair_summary.tsv one row per pair
+#   error_hist.tsv      per sample: unmasked positions by depth x minor-allele
+#                       count, the input to R/calibrate_floor.R
 #
-# Reads from the working directory:
-#   <pair>.donor_lofreq.tsv, <pair>.recipient_lofreq.tsv, <pair>.counts.tsv
+# Reads from the working directory: <pair>.counts.tsv, <pair>.error_hist.tsv
 #
-# Deliberately applies NO thresholds: every LoFreq-called SNP is kept with its
-# raw read counts in both hosts. Thresholds / depth / masks live in
-# R/as_bb_input.R. Base R only.
+# No variant calling happens here. A row is written for every alt allele that
+# passes the pre-filter (>= min_alt reads and >= min_af of depth) in either
+# host at a candidate position, so the table is a superset of anything the
+# R-side floor can call. Which rows count as variants is decided by
+# call_sites() in R/calibrate_floor.R. Base R only.
 # ------------------------------------------------------------------------------
 
 args <- commandArgs(trailingOnly = TRUE)
@@ -22,118 +25,150 @@ get_arg <- function(flag) {
 }
 pairs_path  <- get_arg("--pairs")
 mask_path   <- get_arg("--mask")
+min_alt     <- as.numeric(get_arg("--min-alt"))
+min_af      <- as.numeric(get_arg("--min-af"))
 out_sites   <- get_arg("--out-sites")
 out_summary <- get_arg("--out-summary")
+out_hist    <- get_arg("--out-hist")
 
-lofreq_cols <- c("pair_id", "chrom", "pos", "ref", "alt", "qual", "af", "dp", "sb")
-
-read_tsv_base <- function(path, header = TRUE, col_names = NULL) {
-  if (file.info(path)$size == 0) {
-    out <- as.data.frame(setNames(replicate(length(col_names), character(0), simplify = FALSE),
-                                  col_names), stringsAsFactors = FALSE)
-    return(out)
-  }
-  d <- read.delim(path, header = header, sep = "\t", quote = "",
-                  colClasses = "character", comment.char = "")
-  if (!is.null(col_names)) names(d) <- col_names
-  d
-}
-
-read_lofreq <- function(pattern) {
+read_all <- function(pattern) {
   files <- list.files(".", pattern = pattern, full.names = TRUE)
-  do.call(rbind, lapply(files, read_tsv_base, header = FALSE, col_names = lofreq_cols))
+  files <- files[file.info(files)$size > 0]
+  if (!length(files)) return(NULL)
+  do.call(rbind, lapply(files, read.delim, sep = "\t", quote = "",
+                        colClasses = "character", comment.char = ""))
 }
 
-donor_calls <- read_lofreq("\\.donor_lofreq\\.tsv$")
-recip_calls <- read_lofreq("\\.recipient_lofreq\\.tsv$")
-counts <- do.call(rbind, lapply(list.files(".", pattern = "\\.counts\\.tsv$", full.names = TRUE),
-                                read_tsv_base))
+counts <- read_all("\\.counts\\.tsv$")
+hist   <- read_all("\\.error_hist\\.tsv$")
+pairs  <- read.delim(pairs_path, sep = "\t", colClasses = "character", check.names = FALSE)
+if (is.null(counts)) stop("no <pair>.counts.tsv files found")
+if (is.null(hist))   stop("no <pair>.error_hist.tsv files found")
 
-pairs <- read.delim(pairs_path, sep = "\t", colClasses = "character", check.names = FALSE)
+# ---- one row per (position, alt allele) ----
+alts  <- strsplit(counts$alts, ",", fixed = TRUE)
+n_alt <- lengths(alts)
+row   <- rep(seq_len(nrow(counts)), n_alt)       # which position
+idx   <- sequence(n_alt)                         # which alt at that position (1-based)
 
-# ---- candidate (pair, site, alt) rows: union of donor and recipient calls ----
-key <- function(d) paste(d$pair_id, d$chrom, d$pos, d$ref, d$alt, sep = "|")
-donor_calls$key <- key(donor_calls)
-recip_calls$key <- key(recip_calls)
-
-sites <- unique(rbind(donor_calls[, c("pair_id", "chrom", "pos", "ref", "alt")],
-                      recip_calls[, c("pair_id", "chrom", "pos", "ref", "alt")]))
-sites$key <- key(sites)
-sites$called_in_donor     <- sites$key %in% donor_calls$key
-sites$called_in_recipient <- sites$key %in% recip_calls$key
-
-# LoFreq annotations (donor and recipient)
-lf <- function(calls, prefix) {
-  m <- match(sites$key, calls$key)
-  data.frame(af   = as.numeric(calls$af[m]),
-             qual = as.numeric(calls$qual[m]),
-             sb   = as.numeric(calls$sb[m])) |>
-    setNames(paste0(prefix, c("_lofreq_af", "_lofreq_qual", "_lofreq_sb")))
+# AD-style fields ("ref,alt1,alt2,...") as integer vectors of length 1 + n_alt.
+# Anything malformed or missing (".") becomes all zeros, so the indexing below
+# can never read into the neighbouring position's values.
+ad_list <- function(x) {
+  v <- lapply(strsplit(x, ",", fixed = TRUE), function(s) {
+    s <- suppressWarnings(as.integer(s)); s[is.na(s)] <- 0L; s
+  })
+  bad <- lengths(v) != n_alt + 1L
+  v[bad] <- lapply(n_alt[bad] + 1L, integer)
+  v
 }
-sites <- cbind(sites, lf(donor_calls, "donor"), lf(recip_calls, "recipient"))
+# Element i of v[[row]], for each expanded row, without a per-row loop.
+pick <- function(v, i) {
+  off <- c(0, cumsum(as.numeric(lengths(v))))[row]
+  unlist(v, use.names = FALSE)[off + i]
+}
 
-# ---- attach re-counted alleles from bcftools mpileup ----
-counts$ckey <- paste(counts$pair_id, counts$chrom, counts$pos, sep = "|")
-m <- match(paste(sites$pair_id, sites$chrom, sites$pos, sep = "|"), counts$ckey)
-
-split_int <- function(x) lapply(strsplit(ifelse(is.na(x) | x == ".", "", x), ","), as.integer)
-
-allele_counts <- function(role) {
-  alts <- strsplit(ifelse(is.na(m), "", counts$alts[m]), ",")
-  AD   <- split_int(counts[[paste0(role, "_AD")]][m])
-  ADF  <- split_int(counts[[paste0(role, "_ADF")]][m])
-  ADR  <- split_int(counts[[paste0(role, "_ADR")]][m])
-  idx  <- mapply(function(a, alt) match(alt, a), alts, sites$alt)   # position among ALTs
-  pick <- function(v, i) if (length(v) == 0 || is.na(i) || i > length(v)) 0L else v[i]
-  ref_n   <- vapply(AD, function(v) if (length(v)) v[1] else 0L, integer(1))
-  alt_n   <- mapply(function(v, i) pick(v, i + 1L), AD, idx)
-  alt_fwd <- mapply(function(v, i) pick(v, i + 1L), ADF, idx)
-  alt_rev <- mapply(function(v, i) pick(v, i + 1L), ADR, idx)
-  depth   <- vapply(AD, function(v) sum(v, na.rm = TRUE), integer(1))
-  out <- data.frame(ref_n, alt_n, depth,
-                    af = ifelse(depth > 0, alt_n / depth, NA_real_),
-                    alt_fwd, alt_rev)
+host_counts <- function(role) {
+  AD  <- ad_list(counts[[paste0(role, "_AD")]])
+  ADF <- ad_list(counts[[paste0(role, "_ADF")]])
+  ADR <- ad_list(counts[[paste0(role, "_ADR")]])
+  depth <- vapply(AD, sum, numeric(1))[row]
+  alt_n <- pick(AD, idx + 1L)
+  out <- data.frame(ref_n   = pick(AD, 1L),
+                    alt_n   = alt_n,
+                    depth   = depth,
+                    af      = ifelse(depth > 0, alt_n / depth, NA_real_),
+                    alt_fwd = pick(ADF, idx + 1L),
+                    alt_rev = pick(ADR, idx + 1L))
   setNames(out, paste0(role, c("_ref", "_alt", "_depth", "_af", "_alt_fwd", "_alt_rev")))
 }
-sites <- cbind(sites, allele_counts("donor"), allele_counts("recipient"))
+
+sites <- data.frame(pair_id = counts$pair_id[row], chrom = counts$chrom[row],
+                    pos = as.integer(counts$pos[row]), ref = counts$ref[row],
+                    alt = unlist(alts, use.names = FALSE), stringsAsFactors = FALSE)
+sites <- cbind(sites, host_counts("donor"), host_counts("recipient"))
+
+# Keep real bases only (drops mpileup's <*> placeholder) and alleles that pass
+# the pre-filter in at least one host. At a fixed difference with the reference
+# surviving as the minor allele, the alt is the major allele and passes, so the
+# site is kept with donor_af near 1, as polarisation in R expects.
+passes <- function(k, n) n > 0 & k >= min_alt & k >= min_af * n
+sites$donor_prefilter     <- passes(sites$donor_alt, sites$donor_depth)
+sites$recipient_prefilter <- passes(sites$recipient_alt, sites$recipient_depth)
+sites <- sites[sites$alt %in% c("A", "C", "G", "T") &
+               (sites$donor_prefilter | sites$recipient_prefilter), ]
 
 # ---- PE/PPE (and anything else in the mask BED): flag, do not drop ----
-# BED is chrom/start/end in columns 1-3; a BED may carry further columns (the
-# mtb-call2 PE/PPE mask has a 4th naming the region). Let read.delim infer the
-# width, then keep and name the first three -- passing col.names of length 3 to a
-# wider file is an error ("more columns than column names"), not a truncation.
+# BED intervals are (start, end]. Merged per chromosome first, so findInterval
+# on the starts finds the only interval that can contain a position.
 bed <- read.delim(gzfile(mask_path), header = FALSE, comment.char = "#",
-                  stringsAsFactors = FALSE)[, 1:3]
-names(bed) <- c("chrom", "start", "end")
-bed$start <- as.integer(bed$start)
-bed$end   <- as.integer(bed$end)
-pos_i <- as.integer(sites$pos)
-sites$mask_pe_ppe <- vapply(seq_len(nrow(sites)), function(i) {
-  any(bed$chrom == sites$chrom[i] & bed$start < pos_i[i] & pos_i[i] <= bed$end)
-}, logical(1))
+                  stringsAsFactors = FALSE)
+bed <- data.frame(chrom = bed[[1]], start = as.numeric(bed[[2]]), end = as.numeric(bed[[3]]))
+in_mask <- function(chrom, pos) {
+  out <- logical(length(pos))
+  for (ch in intersect(unique(chrom), bed$chrom)) {
+    b <- bed[bed$chrom == ch, ]
+    b <- b[order(b$start), ]
+    s <- b$start[1]; e <- b$end[1]; S <- numeric(0); E <- numeric(0)
+    for (j in seq_len(nrow(b))[-1]) {
+      if (b$start[j] <= e) e <- max(e, b$end[j])
+      else { S <- c(S, s); E <- c(E, e); s <- b$start[j]; e <- b$end[j] }
+    }
+    S <- c(S, s); E <- c(E, e)
+    w <- chrom == ch
+    i <- findInterval(pos[w], S, left.open = TRUE)      # number of starts < pos
+    out[w] <- i > 0 & pos[w] <= E[pmax(i, 1)]
+  }
+  out
+}
+sites$mask_pe_ppe <- in_mask(sites$chrom, sites$pos)
 
 # ---- join pair metadata (donor/recipient ids, cohort, anything else supplied) ----
-sites$key <- NULL
 sites <- merge(pairs, sites, by = "pair_id", all.y = TRUE, sort = FALSE)
-sites$pos <- as.integer(sites$pos)
 sites <- sites[order(sites$pair_id, sites$chrom, sites$pos, sites$alt), ]
-
 write.table(sites, out_sites, sep = "\t", quote = FALSE, row.names = FALSE, na = "NA")
 
+# ---- error histogram, one copy per sample ----
+# A sample in several pairs is scanned once per pair with identical results;
+# keep the copy from the first pair it appears in.
+hist$depth <- as.integer(hist$depth)
+hist$minor <- as.integer(hist$minor)
+hist$n_positions <- as.numeric(hist$n_positions)
+first_pair <- tapply(hist$pair_id, hist$sample_id, min)
+hist <- hist[hist$pair_id == first_pair[hist$sample_id], ]
+hist <- aggregate(n_positions ~ sample_id + depth + minor, data = hist, FUN = sum)
+hist <- hist[order(hist$sample_id, hist$depth, hist$minor), ]
+write.table(hist, out_hist, sep = "\t", quote = FALSE, row.names = FALSE)
+
 # ---- per-pair summary (every pair in the manifest appears, even with 0 sites) ----
-summ <- do.call(rbind, lapply(pairs$pair_id, function(p) {
+# Depths are genome-wide over unmasked positions (from the histogram), not
+# over candidate sites, so they describe the library rather than the variants.
+genome_depth <- function(s) {
+  h <- hist[hist$sample_id == s, ]
+  if (!nrow(h)) return(c(n = NA, median = NA))
+  d <- rowsum(h$n_positions, h$depth)
+  dep <- as.numeric(rownames(d)); w <- d[, 1]
+  c(n = sum(w), median = dep[which(cumsum(w) >= sum(w) / 2)[1]])
+}
+summ <- do.call(rbind, lapply(seq_len(nrow(pairs)), function(i) {
+  p <- pairs$pair_id[i]
   d <- sites[sites$pair_id == p, ]
+  gd <- genome_depth(pairs$donor_sample_id[i])
+  gr <- genome_depth(pairs$recipient_sample_id[i])
   data.frame(
-    pair_id                  = p,
-    n_sites                  = nrow(d),
-    n_called_donor           = sum(d$called_in_donor),
-    n_called_recipient       = sum(d$called_in_recipient),
-    n_called_both            = sum(d$called_in_donor & d$called_in_recipient),
-    n_called_donor_unmasked  = sum(d$called_in_donor & !d$mask_pe_ppe),
-    median_donor_depth       = if (nrow(d)) median(d$donor_depth) else NA,
-    median_recipient_depth   = if (nrow(d)) median(d$recipient_depth) else NA
+    pair_id                      = p,
+    n_sites                      = nrow(d),
+    n_prefilter_donor            = sum(d$donor_prefilter),
+    n_prefilter_recipient        = sum(d$recipient_prefilter),
+    n_prefilter_both             = sum(d$donor_prefilter & d$recipient_prefilter),
+    n_prefilter_donor_unmasked   = sum(d$donor_prefilter & !d$mask_pe_ppe),
+    donor_positions_unmasked     = gd[["n"]],
+    recipient_positions_unmasked = gr[["n"]],
+    median_donor_depth           = gd[["median"]],
+    median_recipient_depth       = gr[["median"]]
   )
 }))
 write.table(summ, out_summary, sep = "\t", quote = FALSE, row.names = FALSE, na = "NA")
 
-message(sprintf("bb_sites.tsv: %d rows across %d pairs", nrow(sites), length(unique(sites$pair_id))))
+message(sprintf("bb_sites.tsv: %d rows across %d pairs; error_hist.tsv: %d samples",
+                nrow(sites), length(unique(sites$pair_id)), length(unique(hist$sample_id))))

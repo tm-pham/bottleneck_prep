@@ -52,7 +52,7 @@ tbstatus() {
   echo "sra     : $(find "$S/sra"  -name '*.sra' 2>/dev/null | wc -l) / 48 .sra files"
   echo "fastq   : $(ls "$S"/fastq/*.fastq.gz 2>/dev/null | wc -l) / 96 fastq.gz"
   echo "bams    : $(find "$S/mtb_results" -name '*_filtered.bam' 2>/dev/null | wc -l) / 48"
-  echo "vcfs    : $(find "$S/mtb_results" -name '*_lofreq_unfilt.vcf.gz' 2>/dev/null | wc -l) / 48"
+  echo "bais    : $(find "$S/mtb_results" -name '*_filtered.bam.bai' 2>/dev/null | wc -l) / 48"
   echo "home    : $(du -sh "$HOME" 2>/dev/null | cut -f1) used"
   echo
   squeue -u "$UNID" 2>/dev/null

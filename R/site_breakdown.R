@@ -29,7 +29,7 @@ site_breakdown <- function(sites,
                            recurrent_min_pairs = 5,
                            lost_af             = 0.01,
                            fixed_af            = 0.95,
-                           sb_max              = 20,
+                           min_weaker_strand_frac = 0.10,
                            bin_size            = 1e4,
                            discordant_mad      = 5,
                            exclude_pe_ppe      = TRUE,
@@ -44,7 +44,10 @@ site_breakdown <- function(sites,
   d$recurrent      <- d$n_pairs_at_pos >= recurrent_min_pairs
   d$fate <- ifelse(d$recipient_af < lost_af, "lost",
                    ifelse(d$recipient_af > fixed_af, "fixed", "kept"))
-  d$strand_bias <- !is.na(d$donor_lofreq_sb) & d$donor_lofreq_sb > sb_max
+  # Strand bias from the re-counted reads, as in qc_sites(): the weaker strand
+  # carries less than min_weaker_strand_frac of the donor's variant reads.
+  tot <- d$donor_alt_fwd + d$donor_alt_rev
+  d$strand_bias <- tot > 0 & pmin(d$donor_alt_fwd, d$donor_alt_rev) / tot < min_weaker_strand_frac
 
   pairs <- summarise_sites(d, "pair_id")
   pairs$n_pairs <- NULL
@@ -82,7 +85,8 @@ site_breakdown <- function(sites,
        settings            = list(min_depth = min_depth, af_range = af_range,
                                   recurrent_min_pairs = recurrent_min_pairs,
                                   lost_af = lost_af, fixed_af = fixed_af,
-                                  sb_max = sb_max, bin_size = bin_size,
+                                  min_weaker_strand_frac = min_weaker_strand_frac,
+                                  bin_size = bin_size,
                                   discordant_cutoff = cutoff))
 }
 

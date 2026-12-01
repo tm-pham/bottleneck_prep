@@ -1,5 +1,14 @@
 # Site filtering and the bottleneck estimate
 
+> **Superseded input.** Everything below was run on the earlier, LoFreq-based
+> `bb_sites.tsv`, where candidate sites were LoFreq calls and fixed
+> differences from H37Rv were included. The pipeline no longer uses LoFreq:
+> sites are now called in R with `call_sites()` (`R/calibrate_floor.R`), with a
+> flat frequency threshold by default or a floor calibrated on each sample's
+> error rate. `calibrate_floor()` also gives a way to check the lower frequency
+> bound that section 7 questions. The numbers need regenerating on the new
+> table; the reasoning about linkage, recurrence and polarisation carries over.
+
 Sensitivity analysis of the site-selection choices feeding the Nb estimate,
 run entirely from the existing `results/bb_sites.tsv`. The Nextflow pipeline
 was not modified and not re-run.

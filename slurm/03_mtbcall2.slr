@@ -49,10 +49,12 @@ echo
 
 # -resume reuses completed tasks from the work directory, so a restart after a
 # failure or timeout does not recompute finished samples.
+# --run_lofreq false: bottleneck_prep only needs the BAMs and no longer uses LoFreq.
 nextflow run main.nf \
   -profile singularity,variant_calling \
   --resources_dir "$MYRES" \
   --reads_list "$READS_LIST" \
+  --run_lofreq false \
   -w "$S/work_mtbcall2" \
   -resume
 
@@ -61,6 +63,6 @@ echo
 echo "nextflow exit status: $status"
 
 echo "published BAMs: $(find $S/mtb_results -name '*_filtered.bam' 2>/dev/null | wc -l) / 48"
-echo "published LoFreq VCFs: $(find $S/mtb_results -name '*_lofreq_unfilt.vcf.gz' 2>/dev/null | wc -l) / 48"
+echo "BAM indexes   : $(find $S/mtb_results -name '*_filtered.bam.bai' 2>/dev/null | wc -l) / 48"
 
 exit $status

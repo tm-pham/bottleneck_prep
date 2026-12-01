@@ -4,20 +4,23 @@ nextflow.enable.dsl = 2
 /*
  * bottleneck_prep
  * ---------------
- * Turns per-sample mtb-call2 output (BAM + unfiltered LoFreq VCF) plus a
- * hand-curated donor-recipient pair list into one long table of allele counts
- * per pair x site, ready for the beta-binomial estimator (code/simulation/R/estimate.R).
+ * Turns per-sample BAMs from mtb-call2 plus a hand-curated donor-recipient
+ * pair list into one long table of allele counts per pair x site, ready for
+ * the beta-binomial estimator (code/simulation/R/estimate.R).
  *
- * For every pair:
- *   1. candidate sites = union of SNPs LoFreq called in the donor OR the recipient
- *   2. ref/alt read counts are re-counted at every candidate site in BOTH samples
- *      (so a donor iSNV that is absent in the recipient is recorded as k = 0 at
- *      depth n, not silently missing)
- * Then all pairs are combined into bb_sites.tsv (+ a per-pair summary).
+ * No variant caller is used. For every pair:
+ *   1. bcftools mpileup counts alleles at every covered position in BOTH BAMs
+ *   2. positions where either host has a minor allele above a permissive
+ *      pre-filter are kept (so a donor iSNV absent in the recipient is
+ *      recorded as k = 0 at depth n, not silently missing)
+ *   3. an error histogram (depth x minor-allele count over unmasked positions)
+ *      is written for each host, to calibrate the calling floor in R
+ * Then all pairs are combined into bb_sites.tsv, bb_pair_summary.tsv and
+ * error_hist.tsv.
  *
- * No frequency threshold, depth filter or mask is applied here: those are
- * parameters of the R step (R/as_bb_input.R) so they can be swept without
- * re-running the pipeline.
+ * Which sites count as variants, and every threshold, depth filter or mask,
+ * is decided in R (R/calibrate_floor.R, R/as_bb_input.R), so they can be
+ * changed without re-running the pipeline.
  */
 
 include { COUNT_PAIR     } from './modules/count_pair.nf'
@@ -34,14 +37,14 @@ workflow {
     mask_bed      = file(params.mask_bed, checkIfExists: true)
     pairs_file    = file(params.pairs, checkIfExists: true)
 
-    // sample_id -> [bam, bai, vcf]
+    // sample_id -> [bam, bai]. Extra columns (e.g. an old lofreq_vcf) are ignored.
     samples = channel
         .fromPath(params.samplesheet, checkIfExists: true)
         .splitCsv(header: true, sep: '\t')
         .map { r ->
             def bai = r.bai ?: "${r.bam}.bai"
             tuple(r.sample_id, file(r.bam, checkIfExists: true),
-                  file(bai, checkIfExists: true), file(r.lofreq_vcf, checkIfExists: true))
+                  file(bai, checkIfExists: true))
         }
 
     // pair_id, donor_id, recipient_id
@@ -52,16 +55,16 @@ workflow {
 
     // attach donor files, then recipient files
     pair_inputs = pairs
-        .combine(samples, by: 0)                                        // donor_id, pair, recip, d_bam, d_bai, d_vcf
-        .map { d, p, r, dbam, dbai, dvcf -> tuple(r, p, d, dbam, dbai, dvcf) }
-        .combine(samples, by: 0)                                        // recip, pair, donor, d..., r_bam, r_bai, r_vcf
-        .map { r, p, d, dbam, dbai, dvcf, rbam, rbai, rvcf ->
-            tuple(p, d, r, dbam, dbai, dvcf, rbam, rbai, rvcf) }
+        .combine(samples, by: 0)                                        // donor_id, pair, recip, d_bam, d_bai
+        .map { d, p, r, dbam, dbai -> tuple(r, p, d, dbam, dbai) }
+        .combine(samples, by: 0)                                        // recip, pair, donor, d..., r_bam, r_bai
+        .map { r, p, d, dbam, dbai, rbam, rbai ->
+            tuple(p, d, r, dbam, dbai, rbam, rbai) }
 
-    COUNT_PAIR(pair_inputs, reference, reference_fai)
+    COUNT_PAIR(pair_inputs, reference, reference_fai, mask_bed)
 
     BUILD_BB_TABLE(
-        COUNT_PAIR.out.tables.map { it[1..3] }.flatten().collect(),
+        COUNT_PAIR.out.tables.map { it[1..2] }.flatten().collect(),
         pairs_file,
         mask_bed
     )

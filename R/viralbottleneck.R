@@ -32,7 +32,7 @@
 # Sites that go to ViralBottleneck: SNVs only, one row per pair x position x
 # alt (multi-allelic sites are collapsed later, in vb_sample_table).
 # Pre-filters are limited to things the package cannot do itself (mask,
-# LoFreq support, an asymmetric donor-frequency bound). Depth and the
+# a donor call from call_sites(), an asymmetric donor-frequency bound). Depth and the
 # minor-allele threshold are passed to the package.
 #
 # max_donor_af is here because the package's variant_calling threshold is
@@ -47,7 +47,7 @@
 vb_select_sites <- function(sites, exclude_pe_ppe = TRUE, require_donor_call = TRUE,
                             max_donor_af = 1) {
   d <- sites
-  if (require_donor_call) d <- d[d$called_in_donor, ]
+  if (require_donor_call) { need_calls(d); d <- d[d$called_in_donor, ] }
   if (exclude_pe_ppe)     d <- d[!d$mask_pe_ppe, ]
   d <- d[nchar(d$ref) == 1 & nchar(d$alt) == 1, ]           # SNVs only
   if (max_donor_af < 1) d <- d[!is.na(d$donor_af) & d$donor_af <= max_donor_af, ]
