@@ -25,7 +25,7 @@
 # median across pairs by more than this many MADs (and by at least 10 sites).
 site_breakdown <- function(sites,
                            min_depth           = 20,
-                           af_range            = c(0.05, 0.95),
+                           af_range            = DONOR_AF_WINDOW,
                            recurrent_min_pairs = 5,
                            lost_af             = 0.01,
                            fixed_af            = 0.95,

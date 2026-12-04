@@ -6,11 +6,15 @@
 #
 # Two exclusions are on offer, and they are independent switches:
 #
-#   mask_bed        drop sites inside given regions. Use this for the artifact
-#                   hotspots that site_breakdown.R turns up (recurrent positions
-#                   pile into a few windows), plus IS elements, rRNA and
-#                   low-mappability windows. Region-based and mechanism-based,
-#                   so it does not depend on the cohort at hand.
+#   mask_bed        drop sites inside given regions. Defaults to
+#                   assets/seraphin2026_recurrent.bed.gz, the 45 positions
+#                   Seraphin et al. 2026 masked as reference-mapping artefacts
+#                   in a Ghanaian cohort (their Table S3). That list is external
+#                   to this cohort, which is the point: a mask read off the data
+#                   being analysed cannot also justify the analysis. Pass NULL
+#                   to switch it off, or your own BED (IS elements, rRNA,
+#                   low-mappability windows, or recurrent_regions() output) to
+#                   replace it.
 #   exclude_pairs   drop whole pairs. Use this for mixed infections, where the
 #                   donor carries two strains and the single-source assumption
 #                   behind the estimator fails.
@@ -24,6 +28,26 @@
 #                   this to show the two agree. recurrent_regions() is not
 #                   leave-one-out and should not be: a region mask is a claim
 #                   about the reference, applied to everyone alike.
+#
+#   declust_bp      within-pair proximity de-clustering: drop a candidate site
+#                   that lies within this many bp of another candidate site in
+#                   the same pair. Independent point mutations in a 4.4 Mb
+#                   genome essentially never land that close, whereas one
+#                   misaligned read stack yields several apparent SNVs in a
+#                   narrow window at once, so proximity is the signature of a
+#                   single alignment error. Defaults to 20 bp, matching Seraphin
+#                   2026; Colangeli 2020 used 12 bp via MTBseq, which cites
+#                   Walker 2013, and on this cohort the two give the same
+#                   estimate. 0 switches it off.
+#
+#                   Two deliberate deviations from Seraphin. They de-cluster per
+#                   specimen and then remove the clustered position from every
+#                   specimen; we detect and remove per pair, so one pair's
+#                   artefact cannot delete another pair's datum. That matches
+#                   the leave-one-out principle in drop_recurrent below. And the
+#                   neighbour set is the candidate band (af_range, min_depth),
+#                   not every row, because a position nobody would call is not
+#                   evidence that its neighbour is an artefact.
 #
 #   min_weaker_strand_frac / min_strand_reads
 #                   drop sites whose donor variant reads sit on one strand.
@@ -65,14 +89,58 @@
 
 # Reads a 3+ column BED, gzipped or not. Extra columns are kept but ignored by
 # in_mask(); only chrom/start/end are required.
+# The default artefact masks. Both are published, derived outside this cohort,
+# and they catch different things, so they are applied together:
+#
+#   seraphin2026_recurrent.bed.gz  Seraphin et al. 2026 Table S3: 45 single
+#     positions that recurred at 10-40% MAF across unrelated Ghanaian patients.
+#     Minority-frequency artefacts, which is the frequency range we work in.
+#
+#   marin2022_rlc.bed.gz  Marin et al. 2022 refined low-confidence regions
+#     (their Supplementary File S13, AF13): 773 regions, 177 kb, 4.0% of the
+#     genome, from 36 clinical isolates sequenced with both Illumina and PacBio
+#     and spanning lineages 1-6 and 8. Where short reads disagree with a
+#     long-read assembly. Cross-lineage by construction, which is the test
+#     Seraphin's pipeline applies and a single-lineage cohort cannot run.
+#     Benchmarked on consensus calling, so it is a lower bound for minority
+#     calling; that is why it catches only about half of Seraphin's positions.
+#
+# Not included: marin2022_rlc_lowpmap.bed.gz (their AF14, RLC plus low pileup
+# mappability, 6.3% of the genome) is also shipped but off by default. It costs
+# 52% of analysable rows on its own and pushes the largest pair from 18% to 31%
+# of the surviving evidence, which this cohort cannot afford. Use it as a
+# sensitivity check, not as a default.
+ARTIFACT_MASK_FILES <- c("seraphin2026_recurrent.bed.gz", "marin2022_rlc.bed.gz")
+
+# assets/ sits above R/, and scripts here are run from either place.
+asset_path <- function(file) {
+  for (p in c(file.path("..", "assets", file), file.path("assets", file))) {
+    if (file.exists(p)) return(p)
+  }
+  stop("cannot find assets/", file, ": run from R/ or the repository root, ",
+       "or pass mask_bed explicitly", call. = FALSE)
+}
+
+default_mask_paths <- function(files = ARTIFACT_MASK_FILES) {
+  unname(vapply(files, asset_path, character(1)))
+}
+
+# Several paths are read and stacked, so masks from different sources can be
+# applied as one. The source column records which file each region came from,
+# which is what qc_sites() reports.
 read_mask_bed <- function(path) {
-  con <- if (grepl("\\.gz$", path)) gzfile(path) else path
-  bed <- read.delim(con, header = FALSE, comment.char = "#", stringsAsFactors = FALSE)
-  if (ncol(bed) < 3) stop("mask BED needs at least chrom/start/end: ", path)
-  names(bed)[1:3] <- c("chrom", "start", "end")
-  bed$start <- as.integer(bed$start)
-  bed$end   <- as.integer(bed$end)
-  bed
+  one <- function(p) {
+    con <- if (grepl("\\.gz$", p)) gzfile(p) else p
+    bed <- read.delim(con, header = FALSE, comment.char = "#", stringsAsFactors = FALSE)
+    if (ncol(bed) < 3) stop("mask BED needs at least chrom/start/end: ", p)
+    bed <- bed[, 1:3]
+    names(bed) <- c("chrom", "start", "end")
+    bed$start  <- as.integer(bed$start)
+    bed$end    <- as.integer(bed$end)
+    bed$source <- basename(p)
+    bed
+  }
+  do.call(rbind, lapply(path, one))
 }
 
 write_mask_bed <- function(bed, path) {
@@ -143,7 +211,7 @@ in_mask <- function(chrom, pos, bed) {
 # window is unmappable, not merely that it was polymorphic here.
 recurrent_regions <- function(sites,
                               min_pairs  = 5,
-                              af_range   = c(0.05, 0.95),
+                              af_range   = DONOR_AF_WINDOW,
                               min_depth  = 20,
                               merge_gap  = 0,
                               pad        = 0,
@@ -196,18 +264,22 @@ recurrent_regions <- function(sites,
 # mask_bed may be a path or a data frame from recurrent_regions().
 #
 # Order matters and is fixed here: pairs are dropped first, then regions, then
-# the strand filter, then the recurrence rule. So drop_recurrent counts pairs
+# the strand filter, then proximity de-clustering, then the recurrence rule.
+# De-clustering precedes the recurrence count deliberately: most of what the
+# recurrence rule finds on raw data is clustered calls, so counting first would
+# measure clustering under another name (docs/filter_sensitivity.md section 3). So drop_recurrent counts pairs
 # over the sites that survive the earlier switches, not over the full table. That is the defensible order,
 # because the rule should describe the set being analysed, but it does make the
 # count-based rule depend on which pairs you excluded. It is another reason to
 # prefer a fixed region mask for the headline number.
 qc_sites <- function(sites,
-                     mask_bed            = NULL,
+                     mask_bed            = default_mask_paths(),
                      exclude_pairs       = NULL,
                      drop_recurrent      = FALSE,
                      recurrent_min_pairs = 5,
-                     af_range            = c(0.05, 0.95),
+                     af_range            = DONOR_AF_WINDOW,
                      min_depth           = 20,
+                     declust_bp          = 20,
                      min_weaker_strand_frac = 0,
                      min_strand_reads       = 0,
                      verbose             = TRUE) {
@@ -238,6 +310,15 @@ qc_sites <- function(sites,
     drop <- in_mask(sites$chrom, sites$pos, bed)
     log$masked_regions <- sprintf("%d regions, %d rows, %d positions",
                                   nrow(bed), sum(drop), length(unique(sites$pos[drop])))
+    # Per source, so a stack of masks says which one is doing the work. Shares
+    # overlap where masks do, so these need not sum to the total above.
+    if (!is.null(bed$source) && length(unique(bed$source)) > 1) {
+      for (s in unique(bed$source)) {
+        ds <- in_mask(sites$chrom, sites$pos, bed[bed$source == s, ])
+        log[[paste0("masked_by_", s)]] <-
+          sprintf("%d regions, %d rows", sum(bed$source == s), sum(ds))
+      }
+    }
     sites <- sites[!drop, ]
   }
 
@@ -255,6 +336,47 @@ qc_sites <- function(sites,
       "weaker strand < %g of reads or < %g reads: %d rows, %d positions",
       min_weaker_strand_frac, min_strand_reads,
       sum(drop), length(unique(sites$pos[drop])))
+    sites <- sites[!drop, ]
+  }
+
+  if (declust_bp > 0) {
+    # Unlike drop_recurrent, this runs by default, so it cannot insist on
+    # called_in_donor: a table straight out of the pipeline has no such column.
+    # Without it every candidate-band row is a potential neighbour, which is a
+    # superset and so de-clusters slightly harder. The log says which was used.
+    # Skipping a filter that moves the estimate would be worse than failing, so
+    # a table missing what de-clustering needs is an error naming the way out.
+    need <- c("pair_id", "chrom", "pos", "donor_depth", "recipient_depth",
+              "donor_af", "mask_pe_ppe")
+    miss <- setdiff(need, names(sites))
+    if (length(miss)) {
+      stop("de-clustering needs ", paste(miss, collapse = ", "),
+           ", which this table does not have. Pass declust_bp = 0 to switch it ",
+           "off, or use a full bb_sites.tsv.", call. = FALSE)
+    }
+    rdc <- "called_in_donor" %in% names(sites)
+    d <- vb_candidate_sites(sites, min_depth, exclude_pe_ppe = TRUE,
+                            require_donor_call = rdc)
+    d <- d[d$donor_af >= af_range[1] & d$donor_af <= af_range[2], ]
+
+    # A candidate is clustered when either neighbour in its own pair, along the
+    # sorted positions, is within declust_bp. Both members of a close pair go.
+    cl <- unlist(lapply(split(seq_len(nrow(d)), d$pair_id), function(ix) {
+      ps <- sort(d$pos[ix]); o <- ix[order(d$pos[ix])]
+      if (length(ps) < 2) return(integer(0))
+      g    <- diff(ps)
+      near <- rep(FALSE, length(ps))
+      near[-length(ps)] <- near[-length(ps)] | g <= declust_bp
+      near[-1]          <- near[-1]          | g <= declust_bp
+      o[near]
+    }), use.names = FALSE)
+
+    key_cl  <- unique(paste(d$pair_id[cl], d$chrom[cl], d$pos[cl], sep = ":"))
+    drop    <- paste(sites$pair_id, sites$chrom, sites$pos, sep = ":") %in% key_cl
+    log$declustered <- sprintf(
+      "within %d bp of another candidate in the same pair: %d rows, %d positions%s",
+      declust_bp, sum(drop), length(unique(sites$pos[drop])),
+      if (rdc) "" else " (neighbours = all candidate-band rows; no called_in_donor)")
     sites <- sites[!drop, ]
   }
 
@@ -435,7 +557,8 @@ nb_grid_wide <- c(1:25, seq(30, 100, by = 5), seq(110, 200, by = 10),
 # bottleneck size and reflects only within-model noise, so on this data it
 # collapses to a single grid point. The bootstrap resamples pairs, which is the
 # unit that actually replicates.
-nb_fit_bb <- function(sites, T = 0.01, min_donor_af = 0.05, max_donor_af = 0.95,
+nb_fit_bb <- function(sites, T = 0.01, min_donor_af = DONOR_AF_WINDOW[1],
+                      max_donor_af = DONOR_AF_WINDOW[2],
                       min_depth = 20, exclude_pe_ppe = TRUE,
                       require_donor_call = TRUE, nb_grid = nb_grid_wide,
                       blocks = c("none", "cluster", "pair"), gap = 0.05,
@@ -586,17 +709,22 @@ write_qc_comparison <- function(sites, configs, out_dir, mask_bed = NULL,
 qc_config_default <- function(mask_bed, exclude_pairs = "COL_006",
                               recurrent_min_pairs = 5) {
   list(
-    # the analysis as it stands: PE/PPE mask only, every pair kept
-    "No exclusions" = list(),
+    # PE/PPE mask only, every pair kept. mask_bed = NULL and declust_bp = 0 are
+    # explicit: these configurations must not inherit the shipped masks or the
+    # de-clustering default, or the baseline row would already carry filters the
+    # others are being compared against.
+    "No exclusions" = list(mask_bed = NULL, declust_bp = 0),
     # drop sites inside the artifact-hotspot regions, keep every pair
-    "Region mask" = list(mask_bed = mask_bed),
+    "Region mask" = list(mask_bed = mask_bed, declust_bp = 0),
     # drop the mixed-infection pair outright, mask no extra regions
-    "Drop mixed pair" = list(exclude_pairs = exclude_pairs),
+    "Drop mixed pair" = list(mask_bed = NULL, declust_bp = 0,
+                             exclude_pairs = exclude_pairs),
     # both: the configuration I would report
-    "Region mask\n+ drop pair" = list(mask_bed = mask_bed,
+    "Region mask\n+ drop pair" = list(mask_bed = mask_bed, declust_bp = 0,
                                             exclude_pairs = exclude_pairs),
     # the count-based rule in place of the region mask, for comparison
-    "Recurrence rule\n+ drop pair" = list(drop_recurrent = TRUE,
+    "Recurrence rule\n+ drop pair" = list(mask_bed = NULL, declust_bp = 0,
+                                                drop_recurrent = TRUE,
                                                 recurrent_min_pairs = recurrent_min_pairs,
                                                 exclude_pairs = exclude_pairs)
   )

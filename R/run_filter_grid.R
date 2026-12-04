@@ -73,6 +73,12 @@ for (mx in MAF) for (sb in STRAND) for (k in RECUR) {
   # has to match the cell's own window or the rule would be scored against a
   # band the analysis never uses.
   qc <- qc_sites(sites,
+                 # Off explicitly: this grid sweeps the count-based rule, so the
+                 # shipped region mask would be a constant applied on top of
+                 # every cell and would make these numbers incomparable with
+                 # the ones already in results/filter_grid.
+                 mask_bed            = NULL,
+                 declust_bp          = 0,
                  drop_recurrent      = !is.na(k),
                  recurrent_min_pairs = if (is.na(k)) 5 else k,
                  af_range            = c(0.05, mx),

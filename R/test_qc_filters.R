@@ -65,15 +65,27 @@ ok("single position round-trips", in_mask("NC_000962.3", p, data.frame(chrom="NC
                                    !in_mask("NC_000962.3", p+1L, data.frame(chrom="NC_000962.3", start=p-1L, end=p)))
 
 # --- qc_sites switches ---
-s0 <- qc_sites(sites, verbose = FALSE)
+s0 <- qc_sites(sites, mask_bed = NULL, declust_bp = 0, verbose = FALSE)
 ok("all switches off is a no-op", identical(nrow(s0), nrow(sites)))
-s1 <- qc_sites(sites, exclude_pairs = "COL_006", verbose = FALSE)
+s1 <- qc_sites(sites, mask_bed = NULL, declust_bp = 0, exclude_pairs = "COL_006", verbose = FALSE)
 ok("exclude_pairs drops exactly that pair", !("COL_006" %in% s1$pair_id) &&
      nrow(s1) == sum(sites$pair_id != "COL_006"))
-hot0 <- recurrent_regions(sites, min_pairs = 5)
+# The numbers pinned below (151 positions, 397 sites, Nb 18/19/22, the
+# unbounded-pair counts) were all computed under the donor window that was in
+# force before 2026-12-04, when DONOR_AF_WINDOW narrowed to 0.1-0.89 after
+# Garcia-Marin 2026. They are regression tests for the machinery, not for the
+# current default, so they state that window explicitly.
+OLD_W <- c(0.05, 0.95)
+
+# Adds that window to every configuration of a comparison set, so the harness
+# filters over the same band the pinned numbers were computed on.
+with_old_w <- function(cfg) lapply(cfg, function(a) { a$af_range <- OLD_W; a })
+OLD_FIT <- list(min_donor_af = OLD_W[1], max_donor_af = OLD_W[2])
+
+hot0 <- recurrent_regions(sites, min_pairs = 5, af_range = OLD_W)
 ok("recurrent_regions covers all 151 positions, no collateral",
    sum(hot0$n_positions) == 151 && sum(hot0$end - hot0$start) == 151)
-s2 <- qc_sites(sites, mask_bed = hot0, verbose = FALSE)
+s2 <- qc_sites(sites, mask_bed = hot0, af_range = OLD_W, verbose = FALSE)
 ok("mask removes the recurrent positions", !any(s2$pos %in% hot0$end))
 
 # --- donor strand filter ---
@@ -85,25 +97,25 @@ syn <- data.frame(chrom = "c", pos = 1:5, pair_id = "P",
                   donor_alt_rev = c( 0, 1, 2, 5, 0),
                   stringsAsFactors = FALSE)
 ok("strand filter off by default is a no-op",
-   identical(nrow(qc_sites(syn, verbose = FALSE)), 5L))
+   identical(nrow(qc_sites(syn, declust_bp = 0, verbose = FALSE)), 5L))
 ok("explicit zero thresholds are a no-op",
-   nrow(qc_sites(syn, min_weaker_strand_frac = 0, min_strand_reads = 0,
+   nrow(qc_sites(syn, declust_bp = 0, min_weaker_strand_frac = 0, min_strand_reads = 0,
                  verbose = FALSE)) == 5)
-r <- qc_sites(syn, min_weaker_strand_frac = 0.10, verbose = FALSE)
+r <- qc_sites(syn, declust_bp = 0, min_weaker_strand_frac = 0.10, verbose = FALSE)
 ok("weaker-strand fraction 0.10 drops only the one-strand row",
    nrow(r) == 4 && !(1 %in% r$pos))
-r <- qc_sites(syn, min_weaker_strand_frac = 0.20, verbose = FALSE)
+r <- qc_sites(syn, declust_bp = 0, min_weaker_strand_frac = 0.20, verbose = FALSE)
 ok("fraction 0.20 drops the 0 and 0.1 rows", nrow(r) == 3 && !any(c(1, 2) %in% r$pos))
-r <- qc_sites(syn, min_strand_reads = 2, verbose = FALSE)
+r <- qc_sites(syn, declust_bp = 0, min_strand_reads = 2, verbose = FALSE)
 ok("min_strand_reads = 2 keeps rows with >= 2 reads each way",
    nrow(r) == 3 && identical(sort(r$pos), c(3L, 4L, 5L)))
 ok("a row with no donor variant reads is never dropped on strand grounds",
-   5 %in% qc_sites(syn, min_weaker_strand_frac = 0.5, verbose = FALSE)$pos)
+   5 %in% qc_sites(syn, declust_bp = 0, min_weaker_strand_frac = 0.5, verbose = FALSE)$pos)
 ok("a fraction above 0.5 is refused rather than dropping everything",
-   inherits(try(qc_sites(syn, min_weaker_strand_frac = 0.6, verbose = FALSE),
+   inherits(try(qc_sites(syn, declust_bp = 0, min_weaker_strand_frac = 0.6, verbose = FALSE),
                 silent = TRUE), "try-error"))
 ok("a negative read threshold is refused",
-   inherits(try(qc_sites(syn, min_strand_reads = -1, verbose = FALSE),
+   inherits(try(qc_sites(syn, declust_bp = 0, min_strand_reads = -1, verbose = FALSE),
                 silent = TRUE), "try-error"))
 
 # On the real table the filter must leave nothing below the threshold behind,
@@ -140,24 +152,27 @@ syn2 <- do.call(rbind, c(
   lapply(c("P1", "P2"),       mk, chrom = "c2", pos = 100L, af = 0.20)))
 ok("synthetic recurrence cohort built", nrow(syn2) == 11)
 
-r5 <- qc_sites(syn2, drop_recurrent = TRUE, recurrent_min_pairs = 5, verbose = FALSE)
+r5 <- qc_sites(syn2, declust_bp = 0, drop_recurrent = TRUE, recurrent_min_pairs = 5, verbose = FALSE)
 ok("k=5: the 6 polymorphic pairs each see 5 others and are dropped",
    !any(r5$chrom == "c1" & r5$pos == 100))
 ok("k=5: c1:200 and c2:100 survive", nrow(r5) == 4)
-r6 <- qc_sites(syn2, drop_recurrent = TRUE, recurrent_min_pairs = 6, verbose = FALSE)
+r6 <- qc_sites(syn2, declust_bp = 0, drop_recurrent = TRUE, recurrent_min_pairs = 6, verbose = FALSE)
 ok("k=6: leave-one-out keeps the 6 polymorphic pairs, drops the non-contributor",
    nrow(r6) == 10 && !("P7" %in% r6$pair_id))
 ok("positions on a second chromosome are not pooled",
    all(c("P1", "P2") %in% r5$pair_id[r5$chrom == "c2"]))
-r7 <- qc_sites(syn2, drop_recurrent = TRUE, recurrent_min_pairs = 7, verbose = FALSE)
+r7 <- qc_sites(syn2, declust_bp = 0, drop_recurrent = TRUE, recurrent_min_pairs = 7, verbose = FALSE)
 ok("k above the cohort size drops nothing", nrow(r7) == 11)
 
 # Real table: leave-one-out is strictly more permissive than the old
 # position-level count, because a contributing pair now sees one fewer pair.
-qr <- qc_sites(sites, drop_recurrent = TRUE, recurrent_min_pairs = 5,
-               exclude_pairs = "COL_006", verbose = FALSE)
-ok("leave-one-out recurrence keeps 397 sites at k = 5", nb_fit_bb(qr)$n_sites == 397)
-ok("and leaves Nb at 18", nb_fit_bb(qr)$nb == 18)
+qr <- qc_sites(sites, mask_bed = NULL, declust_bp = 0, af_range = OLD_W,
+               drop_recurrent = TRUE,
+               recurrent_min_pairs = 5, exclude_pairs = "COL_006", verbose = FALSE)
+ok("leave-one-out recurrence keeps 397 sites at k = 5",
+   nb_fit_bb(qr, min_donor_af = OLD_W[1], max_donor_af = OLD_W[2])$n_sites == 397)
+ok("and leaves Nb at 18",
+   nb_fit_bb(qr, min_donor_af = OLD_W[1], max_donor_af = OLD_W[2])$nb == 18)
 
 # --- asymmetric donor-frequency bound in the ViralBottleneck path ---
 # The package's variant_calling threshold is symmetric, so it cannot drop the
@@ -182,8 +197,8 @@ ok("the bound is inert above 1 - variant_calling",
 # --- Nb search bound: wider grid, and the bound treated as censoring ---
 ok("nb_grid_wide extends nb_grid_default rather than replacing it",
    all(nb_grid_default %in% nb_grid_wide) && max(nb_grid_wide) == 1000)
-rn <- nb_fit_bb(sites, nb_grid = nb_grid_default)
-rw <- nb_fit_bb(sites, nb_grid = nb_grid_wide)
+rn <- nb_fit_bb(sites, nb_grid = nb_grid_default, min_donor_af = OLD_W[1], max_donor_af = OLD_W[2])
+rw <- nb_fit_bb(sites, nb_grid = nb_grid_wide, min_donor_af = OLD_W[1], max_donor_af = OLD_W[2])
 ok("the old grid left 5 pairs unbounded", rn$n_pairs_unbounded == 5)
 ok("the wider grid bounds all of them", rw$n_pairs_unbounded == 0)
 ok("an unbounded pair is kept out of the per-pair summary",
@@ -199,14 +214,15 @@ ok("unbounded pairs are still listed in nb_pair",
 # likelihood can peak at a low Nb and never fall away, which an argmax test
 # cannot see: in the cluster-blocked fit 3 pairs sit on the last grid point
 # while 13 fail to exclude it.
-rc <- nb_fit_bb(sites, blocks = "cluster")
+rc <- nb_fit_bb(sites, blocks = "cluster", min_donor_af = OLD_W[1], max_donor_af = OLD_W[2])
 ok("cluster-blocked fit: 13 pairs unbounded, far more than sit at the grid end",
    rc$n_pairs_unbounded == 13 &&
      sum(rc$nb_pair >= max(nb_grid_wide), na.rm = TRUE) == 3)
 ok("a pair peaking at low Nb can still be unbounded",
    rc$nb_pair[["COL_024"]] < 20 && rc$n_pairs_unbounded > 3)
 ok("a looser margin cannot flag more pairs than a stricter one",
-   nb_fit_bb(sites, blocks = "cluster", ll_margin = 0.5)$n_pairs_unbounded <=
+   nb_fit_bb(sites, blocks = "cluster", ll_margin = 0.5,
+             min_donor_af = OLD_W[1], max_donor_af = OLD_W[2])$n_pairs_unbounded <=
      rc$n_pairs_unbounded)
 # Regression: compare_qc() flattens the estimator's list into a data.frame and
 # drops only nb_pair, so every other field has to stay length one.
@@ -214,8 +230,8 @@ ok("compare_qc still flattens to one row per config",
    nrow(compare_qc(sites, list(a = list(), b = list(exclude_pairs = "COL_006")))) == 2)
 
 # --- comparison harness reproduces the ad-hoc numbers from the diagnostics ---
-hot <- recurrent_regions(sites, min_pairs = 5, merge_gap = 500)
-cmp <- compare_qc(sites, qc_config_default(hot))
+hot <- recurrent_regions(sites, min_pairs = 5, merge_gap = 500, af_range = OLD_W)
+cmp <- do.call(compare_qc, c(list(sites, with_old_w(qc_config_default(hot))), OLD_FIT))
 cat("\n"); print(cmp, row.names = FALSE)
 ok("'No exclusions' reproduces Nb = 19",   cmp$nb[cmp$config == "No exclusions"] == 19)
 ok("'Drop mixed pair' reproduces Nb = 22",  cmp$nb[cmp$config == "Drop mixed pair"] == 22)
@@ -224,7 +240,9 @@ ok("'Recurrence rule' reproduces Nb = 18",
 ok("config names are unique after renaming", !anyDuplicated(cmp$config))
 ok("every default config was run", nrow(cmp) == 5)
 ok("no pair is spuriously reported at Nb = 1",
-   !any(compare_qc_per_pair(sites, qc_config_default(hot))$nb == 1, na.rm = TRUE))
+   !any(do.call(compare_qc_per_pair,
+                c(list(sites, with_old_w(qc_config_default(hot))), OLD_FIT))$nb == 1,
+        na.rm = TRUE))
 
 # --- threshold sweep returns one row per config x threshold ---
 th <- compare_qc_threshold(sites, qc_config_default(hot)[c(1, 4)],
@@ -269,8 +287,9 @@ if (requireNamespace("ViralBottleneck", quietly = TRUE)) {
 # ---- linkage: polarisation and clone blocks ----
 
 sites <- read_bb_sites("../results/bb_sites.tsv")
-hot <- recurrent_regions(sites, min_pairs = 5, merge_gap = 500)
-s <- qc_sites(sites, mask_bed = hot, exclude_pairs = "COL_006", verbose = FALSE)
+hot <- recurrent_regions(sites, min_pairs = 5, merge_gap = 500, af_range = OLD_W)
+s <- qc_sites(sites, mask_bed = hot, af_range = OLD_W,
+               exclude_pairs = "COL_006", verbose = FALSE)
 
 # 1. polarisation leaves the site set and the model invariant
 sp <- polarize_sites(s, verbose = FALSE)
@@ -368,6 +387,65 @@ r_site <- withCallingHandlers(
 ok("site-wise fit does not warn", is.null(w2))
 ok("site-wise fit is not inert: 0.5 differs from 1.0",
    r_site$n_sites != nb_fit_bb(sq, T = 0.01, max_donor_af = 1, blocks = "none")$n_sites)
+
+
+# ---- shipped artefact masks are the default ----------------------------------
+# Added when Seraphin 2026 Table S3 and Marin 2022 RLC became the default stack.
+mb <- read_mask_bed(default_mask_paths())
+ok("default stack has both sources",     length(unique(mb$source)) == 2)
+ok("Seraphin contributes 45 positions",
+   sum(mb$source == "seraphin2026_recurrent.bed.gz") == 45)
+ok("Marin RLC contributes 773 regions",
+   sum(mb$source == "marin2022_rlc.bed.gz") == 773)
+ok("the Seraphin part is all single-base",
+   all(mb$end[mb$source == "seraphin2026_recurrent.bed.gz"] -
+       mb$start[mb$source == "seraphin2026_recurrent.bed.gz"] == 1))
+ok("default stack is on H37Rv",          all(mb$chrom == "NC_000962.3"))
+ok("the off-by-default lowPmap variant is shipped too",
+   file.exists(asset_path("marin2022_rlc_lowpmap.bed.gz")))
+ok("a path vector reads as one stacked BED",
+   nrow(read_mask_bed(default_mask_paths())) ==
+   sum(vapply(default_mask_paths(), function(p) nrow(read_mask_bed(p)), numeric(1))))
+local({
+  s <- data.frame(pair_id = "P1", chrom = "NC_000962.3",
+                  pos = c(580772L, 999999L), ref = "A", alt = "G",
+                  donor_depth = 400L, donor_alt = 60L, donor_af = 0.15,
+                  donor_alt_fwd = 30L, donor_alt_rev = 30L,
+                  recipient_depth = 300L, recipient_alt = 30L, recipient_af = 0.10,
+                  recipient_alt_fwd = 15L, recipient_alt_rev = 15L,
+                  mask_pe_ppe = FALSE, called_in_donor = TRUE,
+                  stringsAsFactors = FALSE)
+  d <- qc_sites(s, verbose = FALSE)
+  ok("a Seraphin position is dropped by default", !(580772L %in% d$pos))
+  ok("a neighbouring position is kept",            999999L %in% d$pos)
+  ok("mask_bed = NULL switches it off",
+     580772L %in% qc_sites(s, mask_bed = NULL, verbose = FALSE)$pos)
+})
+
+# ---- within-pair proximity de-clustering ------------------------------------
+local({
+  mk <- function(pair, pos) data.frame(
+    pair_id = pair, chrom = "NC_000962.3", pos = as.integer(pos), ref = "A", alt = "G",
+    donor_depth = 400L, donor_alt = 60L, donor_af = 0.15,
+    donor_alt_fwd = 30L, donor_alt_rev = 30L,
+    recipient_depth = 300L, recipient_alt = 30L, recipient_af = 0.10,
+    recipient_alt_fwd = 15L, recipient_alt_rev = 15L,
+    mask_pe_ppe = FALSE, called_in_donor = TRUE, stringsAsFactors = FALSE)
+  # 1,000,000 and 1,000,010 are 10 bp apart; 2,000,000 is isolated.
+  s <- rbind(mk("P1", 1000000), mk("P1", 1000010), mk("P1", 2000000))
+  d <- qc_sites(s, mask_bed = NULL, verbose = FALSE)
+  ok("both members of a close pair are dropped",
+     !any(c(1000000L, 1000010L) %in% d$pos))
+  ok("an isolated candidate survives de-clustering", 2000000L %in% d$pos)
+  ok("declust_bp = 0 switches it off",
+     nrow(qc_sites(s, mask_bed = NULL, declust_bp = 0, verbose = FALSE)) == 3)
+  ok("a gap wider than declust_bp is kept",
+     nrow(qc_sites(s, mask_bed = NULL, declust_bp = 5, verbose = FALSE)) == 3)
+  # same two positions, but one in each pair: neither has a neighbour of its own
+  s2 <- rbind(mk("P1", 1000000), mk("P2", 1000010))
+  ok("clustering is detected per pair, not pooled",
+     nrow(qc_sites(s2, mask_bed = NULL, verbose = FALSE)) == 2)
+})
 
 cat(sprintf("\n%d passed, %d failed\n", pass, fail))
 if (fail > 0) quit(status = 1)
