@@ -45,8 +45,27 @@ min_alt=$5; min_af=$6; counts_out=$7; hist_out=$8
 
 # Sorted by chrom then start: the mask lookup below walks it with a pointer.
 bed=$(mktemp)
-trap 'rm -f "$bed"' EXIT
-gzip -cdf "$mask" | grep -v -E '^(#|track|browser)' | sort -k1,1 -k2,2n > "$bed" || true
+raw=$(mktemp)
+trap 'rm -f "$bed" "$raw"' EXIT
+
+# Decompress on its own line, so a missing, unreadable or truncated mask fails
+# here instead of silently yielding an empty BED. That failure mode masks
+# nothing, which inflates the fitted floor and quietly stops real iSNVs being
+# called -- with nothing in the log to say so.
+[ -r "$mask" ] || { echo "scan_pileup.sh: mask BED not readable: $mask" >&2; exit 1; }
+case "$mask" in
+  *.gz) gzip -t "$mask" 2>/dev/null ||
+          { echo "scan_pileup.sh: mask BED is not valid gzip (truncated?): $mask" >&2; exit 1; } ;;
+esac
+gzip -cdf "$mask" > "$raw" ||
+  { echo "scan_pileup.sh: cannot decompress mask BED: $mask" >&2; exit 1; }
+
+# Only grep's exit 1 is tolerated, and only here: it means the mask held no
+# region lines, which is legitimate but worth saying out loud.
+grep -v -E '^(#|track|browser)' "$raw" | sort -k1,1 -k2,2n > "$bed" || true
+if [ ! -s "$bed" ]; then
+  echo "scan_pileup.sh: WARNING mask BED $mask contains no regions; nothing will be masked" >&2
+fi
 
 awk -F'\t' -v OFS='\t' \
     -v pair="$pair_id" -v donor="$donor_id" -v recip="$recipient_id" \
