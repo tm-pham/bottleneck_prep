@@ -15,3 +15,8 @@ R/run_script.R
 .Rhistory
 .RData
 .Rapp.history
+
+# The deck's build script hardcodes an absolute path into a local skills
+# directory, so it does not run anywhere else. Track it here once that path is
+# made portable. The deck itself is tracked: README.md links to it.
+docs/threshold_method_build.js
