@@ -106,6 +106,59 @@ Recurrent positions appear in donor and recipient alike, which reads as
 faithful transmission and pushes Nb up. Removing them both lowers the blocked
 estimate and lets most pairs bound it from above.
 
+### Where the five-pair threshold comes from
+
+Nowhere. `min_pairs = 5` has no derivation: it appears as a bare default in
+`qc_filters.R` (as both `recurrent_min_pairs` and the `recurrent_regions`
+argument), `site_breakdown.R`, `run_qc_comparison.R` and
+`plot_qc_comparison.R`, and entered in commit 71c04c7, whose message does not
+mention it. Treat it as unjustified in the same way as the lower frequency
+bound in section 7.
+
+The data does not pick out 5 either. Positions by the number of the 24 pairs
+polymorphic there, over the 788 candidate positions:
+
+| pairs | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8-11 | 12 | 13-22 | 23 | 24 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| positions | 586 | 24 | 14 | 13 | 8 | 5 | 19 | 29 | 38 | 28 | 22 | 2 |
+
+The distribution is bimodal and the cliff is at **2**, not 5: 586 of 788
+positions occur in exactly one pair, and the count then collapses to 24. Any
+threshold at or above 2 separates the two modes, so 5 sits in the middle of a
+plateau where the choice hardly registers. The clumps at 7, 12 and 23 pairs
+are what whole mismapped windows recurring together in the same set of pairs
+would look like.
+
+More importantly, the threshold is not the lever it appears to be. Because the
+recurrent mass sits at 12 and 23 pairs rather than near the cutoff, raising it
+barely tames the mask:
+
+| `min_pairs` | positions masked | rows dropped | largest pair's share |
+|---|---|---|---|
+| 2 | 202 | 78% | 63% |
+| 3 | 178 | 77% | 59% |
+| **5** | **151** | **73%** | **52%** |
+| 6 | 143 | 72% | 50% |
+| 8 | 119 | 66% | 43% |
+| 10 | 113 | 64% | 41% |
+| 13 | 52 | 38% | 27% |
+
+Rows are the 2,713 analysable donor sites; the last column is the largest
+pair's share of what survives, against 18% with no mask. Even at 13 pairs,
+over half the cohort, the mask still removes 38% of rows, and concentration
+stays above 40% up to `min_pairs = 10`. The consequence for section 5 is that
+the concentration problem **cannot be tuned away through `min_pairs`**: it
+only eases once the rule has stopped meaning "recurrent".
+
+Restricting our windows to the 15 that contain a Seraphin Table S3 position
+reaches 34% of rows at 25% concentration, which no setting above does, but it
+is a hybrid and not an external filter: those 15 windows mask 89 distinct
+positions, only 20 of them theirs, so 78% of what it removes rests on our own
+clustering. Of the 912 rows it drops, 273 are at one of their positions, 639
+are inside our windows but not at their positions, and a further 10 rows at
+their positions outside our windows are not dropped at all. Applying their 45
+positions alone — their actual method — drops 283 rows at 20% concentration.
+
 ### Why these positions are believed to be artefacts
 
 The rule rests on the premise that a real within-host variant should almost
@@ -139,7 +192,10 @@ apply the same idea under the name "candidate band recurrence mask", for the
 same stated reason: positions recurring across unrelated patients at
 intermediate frequency, dispersed across many genes, read as systematic
 reference-mapping discordance rather than shared biology. They mask positions
-recurrent in at least 10 patients and list the 45 in their Table S3.
+recurrent in at least 10 patients and list the 45 in their Table S3. Their
+analytic cohort is 83 patients, but the mask was derived before the
+restriction to it: their highest per-position count is 88, so the denominator
+is the 97 patients that passed sequencing QC, not 83.
 
 Those 45 overlap ours heavily, which is strong evidence given that the two
 cohorts share no patients and sit on different continents.
@@ -170,13 +226,119 @@ Three things they do that this analysis does not:
 - They set the detection floor empirically per depth stratum from their own
   monomorphic sites rather than using one flat frequency cut.
 
+De-clustering is the convergent practice, and the source cohort did it too.
+Colangeli 2020's own methods exclude "SNPs within a window of 12 bases", along
+with repetitive regions, PE/PPE and drug-resistance genes. So both the cohort
+this analysis reuses and the cohort that replicates the recurrence finding
+apply a within-sample proximity rule, and we apply none. On our data, dropping
+a donor site within 12 bp of another site in the same pair removes 1,240 of
+2,713 rows (46%) and leaves the largest pair at 28%, against 18% unmasked;
+at 20 bp it is 1,351 rows (50%). That is a bigger filter than any recurrence
+rule considered here and it is worth testing properly.
+
+De-clustering also removes most of what our recurrence rule finds, which says
+our 151 positions are largely the artefact class their pipeline deletes before
+it ever counts recurrence. Counting recurrence at >= 5 pairs the way Seraphin
+counts it, in their candidate band of 0.02 to 0.50 minor-allele frequency:
+
+| pipeline | rows in band | recurrent positions | rows the mask would drop |
+|---|---|---|---|
+| ours: AF 0.05-0.95, no de-clustering | 2,713 | 151 | 1,985 |
+| their band, no de-clustering | 3,132 | 188 | 2,460 |
+| their band + 20 bp de-clustering | 1,480 | **73** | 916 |
+
+188 recurrent positions become 73 once clustered calls are removed first, which
+is the same order as their 45. No pair of ours is cluster-dominated by their
+rule (frac_clust >= 0.80 and >= 50 calls), so that step changes nothing here.
+De-cluster first, then count: the recurrence rule should be applied to
+de-clustered data, not raw.
+
+### What published region masks leave for the recurrence rule to do
+
+The masks shipped in `assets/` are stacked on the PE/PPE mask, which is always
+applied. "Recur. pos" counts positions still polymorphic in >= 5 pairs after
+masking, and "its rows" is what a recurrence mask would then remove.
+
+| mask | rows | dropped | top pair | recur. pos | its rows |
+|---|---|---|---|---|---|
+| none (baseline) | 2,713 | 0% | 18% | 151 | 1,985 |
+| + Séraphin 45 | 2,430 | 10% | 20% | 131 | 1,712 |
+| + Marin RLC | 1,882 | 31% | 24% | 103 | 1,215 |
+| + Marin RLC+lowPmap | 1,315 | 52% | 31% | 61 | 722 |
+| **+ Séraphin + RLC (default)** | **1,772** | **35%** | **25%** | **96** | **1,109** |
+| + Séraphin + RLC+lowPmap | 1,219 | 55% | 33% | 55 | 628 |
+| + that + 20 bp de-clustering | 763 | 72% | 48% | 18 | 211 |
+
+Adding proximity de-clustering on top (the default stack, "D" below) gives the
+estimate as well. The site-wise fit barely moves across any of this; the
+blocked fit, which is the one these filters are for, falls steeply and then
+settles:
+
+| stack | rows | top pair | Nb site-wise | Nb blocked |
+|---|---|---|---|---|
+| PE/PPE only | 2,713 | 18% | 19 | 140 |
+| + Séraphin | 2,430 | 20% | 18 | 100 |
+| + Séraphin + RLC | 1,772 | 25% | 18 | 70 |
+| **D: + 20 bp de-clustering (default)** | **825** | **44%** | **15** | **55** |
+| D with 12 bp instead of 20 | 872 | 43% | 15 | 55 |
+| D plus RLC+lowPmap | 763 | 48% | 14 | 55 |
+
+The blocked estimate **has not converged at 70**: it is still falling when the
+masks stop, and only settles once de-clustering is in, where three different
+stacks and two de-clustering windows all give 55. That is why the default
+includes de-clustering — reporting 70 would be reporting a number a further
+published, independently motivated filter moves. The window is not a live
+choice: 12 bp and 20 bp agree.
+
+**Do not read the plateau at 55 as convergence on the truth.** Every stack that
+plateaus shares one global reference and one family of filter, so they share
+whatever false positives that family leaves, and García-Marín 2026 measures how
+much that is: against a common reference, 82% of non-fixed calls were false
+positives under an annotation-based mask, and **69.7% under a refined mask
+adapted from Marin et al. — the mask this pipeline now applies**. Their
+patient-specific-reference comparison is the only thing that moved the number,
+and under it "masking filters may not be necessary". A plateau across filters of
+one family marks where our filters run out, not where the artefacts do, and
+false positives shared by donor and recipient inflate Nb. Treat 55 as an upper
+bound, not an estimate.
+
+The cost is real and must be reported with the estimate: de-clustering removes
+53% of what the masks leave and takes the largest pair from 25% to 44% of the
+surviving evidence. Nb = 55 needs its bootstrap interval and its pair
+composition stated alongside it, not a bare point estimate.
+
+Two further conclusions, and the first contradicts what we expected.
+
+**Region masking does not dissolve the recurrence problem.** Even with both
+default masks applied, 96 positions still recur in >= 5 pairs and carry 1,109
+of the 1,772 surviving rows. The recurrent class is largely *not* the class a
+mappability or consensus-accuracy mask identifies, which is consistent with
+Marin's mask being benchmarked on consensus calls while this artefact lives
+below consensus. Recurrence remains an open question, not a solved one.
+
+**The filters are not jointly affordable on 24 pairs.** Each one is defensible
+on its own, but stacking the well-justified external masks lands in the same
+place as the circular cohort-derived mask it was meant to avoid: 72% of rows
+gone and the largest pair at 48% of what remains, against our own mask's 73%
+and 52%. The binding constraint is cohort size, not filter choice. Pick the
+cheapest defensible stack for the headline number, report the rest as
+sensitivity, and do not read a filter combination that leaves half the evidence
+in one pair as a more careful analysis.
+
+Note also why Colangeli never had to confront recurrence: MTBseq called only
+SNPs "supported by at least 75% of the reads". Their analysis never looked
+below 75% frequency, so the artefact class Seraphin describes, which sits at
+10-40% MAF, could not appear in it. The problem is created by reanalysing
+their data at low frequency, which is what this project does.
+
 One thing we do that they do not: leave-one-out. Their rule counts every
 patient including the one being judged. At 83 patients and a cutoff of 10 that
 is a minor effect; at 24 pairs and a cutoff of 5 it is not.
 
 Scale is the caution. They mask 45 positions and remove about a third of
 candidate calls; we mask 151 and remove 73% of observations. Their cutoff is
-12% of their cohort and ours is 21% of ours, so our bar is proportionally
+10% of the cohort it was derived from (10 of 97) and ours is 21% of ours
+(5 of 24), so our bar is proportionally
 higher and yet takes far more data, because our recurrent positions are much
 denser, averaging 13 of 24 pairs each.
 
