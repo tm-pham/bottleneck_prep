@@ -8,7 +8,9 @@
 #
 # Almost every position in an Mtb genome is monomorphic within a host (a few
 # hundred iSNVs in 4.4 Mb), so the minor-allele counts across all unmasked
-# positions (error_hist.tsv from the pipeline) ARE the error distribution.
+# positions (minor_hist.tsv from the pipeline) are dominated by error. The
+# distribution itself is raw: it holds real iSNVs too. Step 1 below is where
+# error claim is actually made, by truncating them out of the fit.
 #
 #   1. Fit a beta-binomial to the minor-allele count k at depth n, per sample
 #      and depth stratum. Overdispersion matters: some positions are more
@@ -28,7 +30,7 @@
 # Usage:
 #   source("as_bb_input.R"); source("calibrate_floor.R")
 #   sites <- read_bb_sites("../results/bb_sites.tsv")
-#   hist  <- read_error_hist("../results/error_hist.tsv")
+#   hist  <- read_minor_hist("../results/minor_hist.tsv")
 #   fl    <- calibrate_floor(hist, fp_per_sample = 1)
 #   fl$summary                       # floor per sample at its median depth
 #   error_fit_check(fl, hist, "SRR7276668")   # observed vs fitted error counts
@@ -37,12 +39,21 @@
 #   sites_flat <- call_sites(sites, 0.05)    # a flat 5% floor, for comparison
 # ------------------------------------------------------------------------------
 
-read_error_hist <- function(path) {
+read_minor_hist <- function(path) {
   h <- read.delim(path, sep = "\t", stringsAsFactors = FALSE)
   h$depth <- as.integer(h$depth)
   h$minor <- as.integer(h$minor)
   h$n_positions <- as.numeric(h$n_positions)
   h[h$depth > 0, ]
+}
+
+# Deprecated 2026-12-04: the file was error_hist.tsv and this was
+# read_error_hist(). Renamed because the pipeline makes no error judgement:
+# the distribution holds real iSNVs too, and only fit_error_stratum() separates
+# them. Kept so older scripts keep working.
+read_error_hist <- function(path) {
+  warning("read_error_hist() is deprecated; use read_minor_hist()", call. = FALSE)
+  read_minor_hist(path)
 }
 
 # log P(K = k | n) under a beta-binomial with shape parameters a, b.
@@ -109,7 +120,7 @@ calibrate_floor <- function(hist,
   if (is.null(samples)) samples <- sort(unique(hist$sample_id))
   per_sample <- lapply(samples, function(s) {
     h <- hist[hist$sample_id == s, ]
-    if (!nrow(h)) stop("sample not in error histogram: ", s)
+    if (!nrow(h)) stop("sample not in minor-allele-depth distribution: ", s)
     n_tot <- sum(h$n_positions)
     alpha <- fp_per_sample / n_tot
 
@@ -205,7 +216,16 @@ error_fit_check <- function(fl, hist, sample_id, k_max = 30) {
 # frequency (e.g. 0.05). An allele is called in a host when it has at least
 # k_min reads AND the rest of the reads also number at least k_min, i.e. the
 # host is polymorphic at this site: a fixed difference is not a call.
-call_sites <- function(sites, floor, min_alt = 3) {
+# min_alt defaults to the pipeline's own pre-filter when the table records it
+# (bb_pair_summary.tsv, attached by read_bb_sites), so the floor can never call
+# sites the table could not contain. Falls back to 3 for older tables.
+call_sites <- function(sites, floor, min_alt = NULL) {
+  if (is.null(min_alt)) {
+    p <- attr(sites, "bb_provenance")
+    min_alt <- if (!is.null(p) && !is.null(p$prefilter_min_alt)) {
+      as.numeric(p$prefilter_min_alt)
+    } else 3
+  }
   kmin_for <- function(sample_id, depth) {
     if (is.numeric(floor)) {
       return(ifelse(depth > 0, pmax(ceiling(floor * depth - 1e-9), min_alt), Inf))
@@ -214,7 +234,7 @@ call_sites <- function(sites, floor, min_alt = 3) {
     k <- rep(NA_real_, length(depth))
     for (s in unique(sample_id)) {
       t <- tb[tb$sample_id == s, ]
-      if (!nrow(t)) stop("no floor for sample ", s, "; was it in error_hist.tsv?")
+      if (!nrow(t)) stop("no floor for sample ", s, "; was it in minor_hist.tsv?")
       w <- which(sample_id == s)
       d <- depth[w]
       inside <- d >= 1 & d <= nrow(t)
