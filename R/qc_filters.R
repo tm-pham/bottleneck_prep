@@ -131,7 +131,14 @@ default_mask_paths <- function(files = ARTIFACT_MASK_FILES) {
 read_mask_bed <- function(path) {
   one <- function(p) {
     con <- if (grepl("\\.gz$", p)) gzfile(p) else p
-    bed <- read.delim(con, header = FALSE, comment.char = "#", stringsAsFactors = FALSE)
+    # Comment, track and browser lines all dropped, matching bin/scan_pileup.sh
+    # and bin/build_bb_table.R: read as data, a track line becomes a region with
+    # no coordinates.
+    ln <- readLines(con, warn = FALSE)
+    ln <- ln[!grepl("^(#|track|browser)", ln)]
+    if (!length(ln)) stop("mask BED has no regions: ", p)
+    bed <- read.delim(text = paste(ln, collapse = "\n"), header = FALSE,
+                      stringsAsFactors = FALSE)
     if (ncol(bed) < 3) stop("mask BED needs at least chrom/start/end: ", p)
     bed <- bed[, 1:3]
     names(bed) <- c("chrom", "start", "end")

@@ -118,9 +118,17 @@ sites <- sites[sites$alt %in% c("A", "C", "G", "T") &
 # ---- PE/PPE (and anything else in the mask BED): flag, do not drop ----
 # BED intervals are (start, end]. Merged per chromosome first, so findInterval
 # on the starts finds the only interval that can contain a position.
-bed <- read.delim(gzfile(mask_path), header = FALSE, comment.char = "#",
+# Drop comment, track and browser lines, exactly as bin/scan_pileup.sh does.
+# The two readers must agree: read as data, a track line becomes a region with
+# no coordinates and adds one to the mask_regions recorded in the summary.
+mask_lines <- readLines(gzfile(mask_path), warn = FALSE)
+mask_lines <- mask_lines[!grepl("^(#|track|browser)", mask_lines)]
+if (!length(mask_lines)) stop("mask BED has no regions: ", mask_path)
+bed <- read.delim(text = paste(mask_lines, collapse = "\n"), header = FALSE,
                   stringsAsFactors = FALSE)
 bed <- data.frame(chrom = bed[[1]], start = as.numeric(bed[[2]]), end = as.numeric(bed[[3]]))
+if (anyNA(bed$start) || anyNA(bed$end))
+  stop("mask BED has rows without numeric start/end: ", mask_path)
 in_mask <- function(chrom, pos) {
   out <- logical(length(pos))
   for (ch in intersect(unique(chrom), bed$chrom)) {
