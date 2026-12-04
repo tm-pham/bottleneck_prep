@@ -1,7 +1,7 @@
 # ------------------------------------------------------------------------------
 # test_calibrate_floor.R
 #
-# Checks for calibrate_floor.R on simulated error histograms with known truth.
+# Checks for calibrate_floor.R on simulated minor-allele-depth distributions with known truth.
 # Run from R/:  Rscript test_calibrate_floor.R
 # ------------------------------------------------------------------------------
 source("calibrate_floor.R")

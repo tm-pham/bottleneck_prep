@@ -13,10 +13,10 @@ nextflow.enable.dsl = 2
  *   2. positions where either host has a minor allele above a permissive
  *      pre-filter are kept (so a donor iSNV absent in the recipient is
  *      recorded as k = 0 at depth n, not silently missing)
- *   3. an error histogram (depth x minor-allele count over unmasked positions)
+ *   3. a minor-allele-depth distribution (depth x minor-allele count over unmasked positions)
  *      is written for each host, to calibrate the calling floor in R
  * Then all pairs are combined into bb_sites.tsv, bb_pair_summary.tsv and
- * error_hist.tsv.
+ * minor_hist.tsv.
  *
  * Which sites count as variants, and every threshold, depth filter or mask,
  * is decided in R (R/calibrate_floor.R, R/as_bb_input.R), so they can be

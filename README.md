@@ -1,6 +1,6 @@
 # *M. tuberculosis* transmission bottleneck data preparation
 
-Pipeline to prepare within-host variant data from epidemiologically linked donor–recipient pairs for transmission bottleneck estimation. It takes per-sample BAMs produced by [mtb-call2](https://github.com/ksw9/mtb-call2), counts alleles at every position in both members of each pair, and outputs a single table ready for beta-binomial bottleneck estimators, together with a per-sample error histogram used to set the variant-calling floor. No variant caller is used. The pipeline is written in Nextflow.
+Pipeline to prepare within-host variant data from epidemiologically linked donor–recipient pairs for transmission bottleneck estimation. It takes per-sample BAMs produced by [mtb-call2](https://github.com/ksw9/mtb-call2), counts alleles at every position in both members of each pair, and outputs a single table ready for beta-binomial bottleneck estimators, together with a per-sample minor-allele-depth distribution (depth × minor-allele count) from which R fits the variant-calling floor. No variant caller is used. The pipeline is written in Nextflow.
 
 > **Status: caller-free version, not yet run on real data.** An earlier version took candidate sites from LoFreq and was run on the Colangeli cohort. The current version (whole-genome pileup, calibrated floor) has only been tested on synthetic data: simulated reads with known allele frequencies and sequencing errors on a small test genome, under Nextflow 25.04 and 26.10. Please check results carefully and report issues.
 
@@ -12,15 +12,15 @@ Pipeline to prepare within-host variant data from epidemiologically linked donor
 
   * Keeps positions where either sample has a minor allele above a permissive pre-filter (≥ 3 reads and ≥ 0.5%). Variants lost in transmission are kept as zero counts at the real depth.
 
-  * Tabulates each sample's error histogram (depth × minor-allele count over unmasked positions).
+  * Tabulates each sample's minor-allele-depth distribution (depth × minor-allele count over unmasked positions).
 
 * **BUILD_BB_TABLE** (all pairs)
 
   * Combines pairs into one table and flags sites in PE/PPE regions (flagged, not removed).
 
-  * Writes a per-pair summary and one error histogram per sample.
+  * Writes a per-pair summary and one minor-allele-depth distribution per sample.
 
-No variant calling, frequency threshold, depth filter or mask is applied in the pipeline. Variants are called in R: by default with a flat frequency threshold, or optionally against a floor calibrated from each sample's own error rate (`R/calibrate_floor.R`). Everything can be varied without re-running Nextflow.
+No variant calling, frequency threshold, depth filter or mask is applied in the pipeline. Variants are called in R: by default with a flat frequency threshold, or optionally against a floor calibrated from each sample's own error rate (`R/calibrate_floor.R`). Everything can be varied without re-running Nextflow. The slides in [docs/threshold_method.pptx](docs/threshold_method.pptx) explain both options with examples.
 
 ## Installation & set-up
 
@@ -82,7 +82,7 @@ sites <- call_sites(sites, 0.02)
 run_viralbottleneck(sites, method = "Beta_binomial_Exact", variant_calling = 0.02, pooled = TRUE)
 
 # check that the flat threshold is safe at your depths (and, optionally, use the calibrated floor instead)
-fl <- calibrate_floor(read_error_hist("results/error_hist.tsv"), fp_per_sample = 1)
+fl <- calibrate_floor(read_minor_hist("results/minor_hist.tsv"), fp_per_sample = 1)
 fl                                          # floor per sample at its median depth
 ```
 
@@ -94,7 +94,7 @@ fl                                          # floor per sample at its median dep
 ├── <b>bb_sites.tsv</b>
 │   One row per pair × candidate site: read counts in donor and recipient, strand split, PE/PPE flag
 │
-├── <b>error_hist.tsv</b>
+├── <b>minor_hist.tsv</b>
 │   Per sample: unmasked positions by depth × minor-allele count, for the calling floor
 │
 ├── <b>bb_pair_summary.tsv</b>
@@ -102,7 +102,7 @@ fl                                          # floor per sample at its median dep
 │
 └── <b>pairs</b>
     └── <b>pair_id</b>
-        Per-pair candidate counts and error histograms
+        Per-pair candidate counts and minor-allele-depth distributions
 </pre>
 
 See [docs/details.md](docs/details.md) for column definitions, the two threshold options, estimator options and known limitations.

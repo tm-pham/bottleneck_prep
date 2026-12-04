@@ -15,11 +15,14 @@
 #               >= MIN_AF of the depth, in the donor OR the recipient. Same
 #               columns as before, so bin/build_bb_table.R reads it unchanged.
 #
-#   HIST_OUT    the error histogram: for each host, the number of positions
-#               OUTSIDE the mask with depth d and minor-allele count k. Almost
-#               every position in an Mtb genome is truly monomorphic, so this
-#               is the sequencing/mapping error distribution, and it is what
-#               R/calibrate_floor.R uses to set the calling floor.
+#   HIST_OUT    the minor-allele-depth distribution: for each host, the number of
+#               positions OUTSIDE the mask with depth d and minor-allele count
+#               k. Every position is counted, whatever the minor reads are:
+#               almost all are sequencing/mapping error, because almost every
+#               position in an Mtb genome is truly monomorphic, but real iSNVs
+#               are in here too. Nothing here decides which is which --
+#               R/calibrate_floor.R fits the error model from this, truncating
+#               the fit so real variants stay out of it.
 #
 # The pre-filter is not a variant call. It only has to sit below any floor
 # that will be applied in R, so that nothing R could call is missing here.

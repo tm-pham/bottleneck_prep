@@ -77,9 +77,10 @@ ok("k_min above depth censors everything (site carries no information)",
 
 # ---- 3. as_bb_input on the synthetic pipeline output -------------------------
 res <- "../tests/results"
-if (file.exists(file.path(res, "bb_sites.tsv"))) {
+if (file.exists(file.path(res, "bb_sites.tsv")) &&
+    file.exists(file.path(res, "minor_hist.tsv"))) {
   sites <- read_bb_sites(file.path(res, "bb_sites.tsv"))
-  fl    <- calibrate_floor(read_error_hist(file.path(res, "error_hist.tsv")))
+  fl    <- calibrate_floor(read_minor_hist(file.path(res, "minor_hist.tsv")))
   flat  <- as_bb_input(call_sites(sites, 0.02), T = 0.01, min_donor_af = 0.01)
   cal   <- call_sites(sites, fl)
   flr   <- as_bb_input(cal, censor = "floor", min_donor_af = 0.01)
