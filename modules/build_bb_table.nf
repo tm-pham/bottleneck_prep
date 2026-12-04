@@ -1,7 +1,7 @@
 process BUILD_BB_TABLE {
 
     // Combine all pairs into one long table (one row per pair x site x alt allele),
-    // a per-pair summary, and one error histogram per sample. Base R only.
+    // a per-pair summary, and one minor-allele-depth distribution per sample. Base R only.
 
     label 'rscript'
     publishDir "${params.outdir}", mode: 'copy'
@@ -14,7 +14,7 @@ process BUILD_BB_TABLE {
     output:
     path "bb_sites.tsv",        emit: sites
     path "bb_pair_summary.tsv", emit: summary
-    path "error_hist.tsv",      emit: hist
+    path "minor_hist.tsv",      emit: hist
 
     script:
     """
@@ -23,13 +23,15 @@ process BUILD_BB_TABLE {
         --mask ${mask_bed} \\
         --min-alt ${params.prefilter_min_alt} \\
         --min-af ${params.prefilter_min_af} \\
+        --min-mapq ${params.min_mapq} \\
+        --min-baseq ${params.min_baseq} \\
         --out-sites bb_sites.tsv \\
         --out-summary bb_pair_summary.tsv \\
-        --out-hist error_hist.tsv
+        --out-hist minor_hist.tsv
     """
 
     stub:
     """
-    touch bb_sites.tsv bb_pair_summary.tsv error_hist.tsv
+    touch bb_sites.tsv bb_pair_summary.tsv minor_hist.tsv
     """
 }

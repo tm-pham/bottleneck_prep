@@ -5,10 +5,10 @@
 # Combines the per-pair outputs of COUNT_PAIR into:
 #   bb_sites.tsv        one row per pair x site x alt allele
 #   bb_pair_summary.tsv one row per pair
-#   error_hist.tsv      per sample: unmasked positions by depth x minor-allele
+#   minor_hist.tsv      per sample: unmasked positions by depth x minor-allele
 #                       count, the input to R/calibrate_floor.R
 #
-# Reads from the working directory: <pair>.counts.tsv, <pair>.error_hist.tsv
+# Reads from the working directory: <pair>.counts.tsv, <pair>.minor_hist.tsv
 #
 # No variant calling happens here. A row is written for every alt allele that
 # passes the pre-filter (>= min_alt reads and >= min_af of depth) in either
@@ -18,15 +18,22 @@
 # ------------------------------------------------------------------------------
 
 args <- commandArgs(trailingOnly = TRUE)
-get_arg <- function(flag) {
+get_arg <- function(flag, default = NULL) {
   i <- match(flag, args)
-  if (is.na(i) || i == length(args)) stop("missing argument ", flag)
+  if (is.na(i) || i == length(args)) {
+    if (!is.null(default)) return(default)
+    stop("missing argument ", flag)
+  }
   args[i + 1]
 }
 pairs_path  <- get_arg("--pairs")
 mask_path   <- get_arg("--mask")
 min_alt     <- as.numeric(get_arg("--min-alt"))
 min_af      <- as.numeric(get_arg("--min-af"))
+# Provenance only: recorded in bb_pair_summary.tsv so a results/ directory says
+# which settings produced it. Optional, so direct callers need not pass them.
+min_mapq    <- get_arg("--min-mapq",  NA_character_)
+min_baseq   <- get_arg("--min-baseq", NA_character_)
 out_sites   <- get_arg("--out-sites")
 out_summary <- get_arg("--out-summary")
 out_hist    <- get_arg("--out-hist")
@@ -40,10 +47,10 @@ read_all <- function(pattern) {
 }
 
 counts <- read_all("\\.counts\\.tsv$")
-hist   <- read_all("\\.error_hist\\.tsv$")
+hist   <- read_all("\\.minor_hist\\.tsv$")
 pairs  <- read.delim(pairs_path, sep = "\t", colClasses = "character", check.names = FALSE)
 if (is.null(counts)) stop("no <pair>.counts.tsv files found")
-if (is.null(hist))   stop("no <pair>.error_hist.tsv files found")
+if (is.null(hist))   stop("no <pair>.minor_hist.tsv files found")
 
 # ---- one row per (position, alt allele) ----
 alts  <- strsplit(counts$alts, ",", fixed = TRUE)
@@ -78,9 +85,19 @@ host_counts <- function(role) {
                     alt_n   = alt_n,
                     depth   = depth,
                     af      = ifelse(depth > 0, alt_n / depth, NA_real_),
+                    # Element 1 of ADF/ADR is the reference allele's forward and
+                    # reverse count. Carried through so a strand-bias test can
+                    # use the full 2x2 table (ref/alt x forward/reverse) rather
+                    # than the alt column alone: a Fisher p-value needs both
+                    # rows, and bcftools already reports them per allele. The
+                    # test itself stays in R, where it can be changed without
+                    # re-counting.
+                    ref_fwd = pick(ADF, 1L),
+                    ref_rev = pick(ADR, 1L),
                     alt_fwd = pick(ADF, idx + 1L),
                     alt_rev = pick(ADR, idx + 1L))
-  setNames(out, paste0(role, c("_ref", "_alt", "_depth", "_af", "_alt_fwd", "_alt_rev")))
+  setNames(out, paste0(role, c("_ref", "_alt", "_depth", "_af",
+                               "_ref_fwd", "_ref_rev", "_alt_fwd", "_alt_rev")))
 }
 
 sites <- data.frame(pair_id = counts$pair_id[row], chrom = counts$chrom[row],
@@ -123,12 +140,21 @@ in_mask <- function(chrom, pos) {
 }
 sites$mask_pe_ppe <- in_mask(sites$chrom, sites$pos)
 
+# ---- run provenance, carried into bb_pair_summary.tsv ------------------------
+# Which mask and which thresholds produced this table. Without these, a results/
+# directory counted under one setting is indistinguishable from another, and the
+# R side cannot check that its cutoffs sit at or above the pipeline's pre-filter.
+# The md5 catches a mask file edited in place under the same name.
+mask_name    <- basename(mask_path)
+mask_md5     <- unname(tools::md5sum(mask_path))
+mask_regions <- nrow(bed)
+
 # ---- join pair metadata (donor/recipient ids, cohort, anything else supplied) ----
 sites <- merge(pairs, sites, by = "pair_id", all.y = TRUE, sort = FALSE)
 sites <- sites[order(sites$pair_id, sites$chrom, sites$pos, sites$alt), ]
 write.table(sites, out_sites, sep = "\t", quote = FALSE, row.names = FALSE, na = "NA")
 
-# ---- error histogram, one copy per sample ----
+# ---- minor-allele-depth distribution, one copy per sample ----
 # A sample in several pairs is scanned once per pair with identical results;
 # keep the copy from the first pair it appears in.
 hist$depth <- as.integer(hist$depth)
@@ -165,10 +191,18 @@ summ <- do.call(rbind, lapply(seq_len(nrow(pairs)), function(i) {
     donor_positions_unmasked     = gd[["n"]],
     recipient_positions_unmasked = gr[["n"]],
     median_donor_depth           = gd[["median"]],
-    median_recipient_depth       = gr[["median"]]
+    median_recipient_depth       = gr[["median"]],
+    # provenance: constant across pairs, repeated so any slice carries it
+    mask_file                    = mask_name,
+    mask_md5                     = mask_md5,
+    mask_regions                 = mask_regions,
+    prefilter_min_alt            = min_alt,
+    prefilter_min_af             = min_af,
+    min_mapq                     = min_mapq,
+    min_baseq                    = min_baseq
   )
 }))
 write.table(summ, out_summary, sep = "\t", quote = FALSE, row.names = FALSE, na = "NA")
 
-message(sprintf("bb_sites.tsv: %d rows across %d pairs; error_hist.tsv: %d samples",
+message(sprintf("bb_sites.tsv: %d rows across %d pairs; minor_hist.tsv: %d samples",
                 nrow(sites), length(unique(sites$pair_id)), length(unique(hist$sample_id))))
