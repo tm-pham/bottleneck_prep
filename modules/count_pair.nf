@@ -21,7 +21,7 @@ process COUNT_PAIR {
     output:
     tuple val(pair_id),
           path("${pair_id}.counts.tsv"),
-          path("${pair_id}.error_hist.tsv"), emit: tables
+          path("${pair_id}.minor_hist.tsv"), emit: tables
 
     script:
     """
@@ -31,9 +31,15 @@ process COUNT_PAIR {
     #    Column order is fixed by BAM order: donor first, recipient second.
     #    -B: no BAQ (raw base qualities, as for iSNV frequency estimation)
     #    -I: skip indels; -d: no practical depth cap
+    #    --ff: the htslib default is UNMAP,SECONDARY,QCFAIL,DUP, which counts
+    #    SUPPLEMENTARY reads. A supplementary alignment is one piece of a split
+    #    read, so it places sequence from elsewhere at this position and can
+    #    manufacture a minor allele. Garcia-Marin 2026 excludes them as a
+    #    stricter criterion for non-fixed calls; MAPQ 30 removes many but not all.
     bcftools mpileup \\
         -f ${reference} \\
         --ignore-RG -B -I \\
+        --ff UNMAP,SECONDARY,QCFAIL,DUP,SUPPLEMENTARY \\
         -q ${params.min_mapq} -Q ${params.min_baseq} \\
         -d ${params.max_depth} \\
         -a FORMAT/AD,FORMAT/ADF,FORMAT/ADR \\
@@ -41,11 +47,11 @@ process COUNT_PAIR {
       | bcftools query -f '%CHROM\\t%POS\\t%REF\\t%ALT[\\t%AD\\t%ADF\\t%ADR]\\n' \\
       | scan_pileup.sh ${pair_id} ${donor_id} ${recipient_id} ${mask_bed} \\
             ${params.prefilter_min_alt} ${params.prefilter_min_af} \\
-            ${pair_id}.counts.tsv ${pair_id}.error_hist.tsv
+            ${pair_id}.counts.tsv ${pair_id}.minor_hist.tsv
     """
 
     stub:
     """
-    touch ${pair_id}.counts.tsv ${pair_id}.error_hist.tsv
+    touch ${pair_id}.counts.tsv ${pair_id}.minor_hist.tsv
     """
 }
