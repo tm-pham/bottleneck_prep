@@ -79,9 +79,9 @@ summ8 <- transform(summ, prefilter_min_alt = 8)
 write.table(summ8, file.path(dir, "alt8.tsv"), sep = "\t", quote = FALSE, row.names = FALSE)
 s8 <- read_bb_sites(file.path(dir, "bb_sites.tsv"), summary_path = file.path(dir, "alt8.tsv"))
 ok("call_sites clamps to the recorded pre-filter",
-   all(call_sites(s8, 0.001)$donor_k_min == 8))
+   all(call_sites(s8, 0.001, allow_below_prefilter = TRUE)$donor_k_min == 8))
 ok("call_sites falls back to 3 without provenance",
-   all(call_sites(bare, 0.001)$donor_k_min == 3))
+   all(call_sites(bare, 0.001, allow_below_prefilter = TRUE)$donor_k_min == 3))
 
 cat(sprintf("\n%d passed, %d failed\n", 17 - n_fail, n_fail))
 if (n_fail) quit(status = 1)

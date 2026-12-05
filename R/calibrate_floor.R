@@ -219,13 +219,22 @@ error_fit_check <- function(fl, hist, sample_id, k_max = 30) {
 # min_alt defaults to the pipeline's own pre-filter when the table records it
 # (bb_pair_summary.tsv, attached by read_bb_sites), so the floor can never call
 # sites the table could not contain. Falls back to 3 for older tables.
-call_sites <- function(sites, floor, min_alt = NULL) {
+call_sites <- function(sites, floor, min_alt = NULL,
+                       allow_below_prefilter = FALSE) {
   if (is.null(min_alt)) {
     p <- attr(sites, "bb_provenance")
     min_alt <- if (!is.null(p) && !is.null(p$prefilter_min_alt)) {
       as.numeric(p$prefilter_min_alt)
     } else 3
   }
+  # The pre-filter has a frequency arm as well as a read-count arm, and only the
+  # read-count arm is enforced above. A floor whose implied frequency sits below
+  # prefilter_min_af calls sites the pipeline never wrote: at depth 1000 with a
+  # 0.005 pre-filter, a donor variant of 3-4 reads is simply absent from the
+  # table, so it goes missing rather than being counted as uncalled.
+  eff_af <- if (is.numeric(floor)) floor else suppressWarnings(min(floor$table$f, na.rm = TRUE))
+  if (is.finite(eff_af) && exists("check_prefilter"))
+    check_prefilter(sites, eff_af, allow_below_prefilter)
   kmin_for <- function(sample_id, depth) {
     if (is.numeric(floor)) {
       return(ifelse(depth > 0, pmax(ceiling(floor * depth - 1e-9), min_alt), Inf))
