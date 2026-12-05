@@ -368,7 +368,10 @@ qc_sites <- function(sites,
 
     # A candidate is clustered when either neighbour in its own pair, along the
     # sorted positions, is within declust_bp. Both members of a close pair go.
-    cl <- unlist(lapply(split(seq_len(nrow(d)), d$pair_id), function(ix) {
+    # Split by chromosome as well as pair: on a multi-contig reference two
+    # sites with nearby coordinates on different contigs are not neighbours.
+    cl <- unlist(lapply(split(seq_len(nrow(d)), list(d$pair_id, d$chrom),
+                              drop = TRUE), function(ix) {
       ps <- sort(d$pos[ix]); o <- ix[order(d$pos[ix])]
       if (length(ps) < 2) return(integer(0))
       g    <- diff(ps)
@@ -495,8 +498,25 @@ polarize_sites <- function(sites, verbose = TRUE) {
   swap("ref", "alt")
   swap("donor_ref", "donor_alt")
   swap("recipient_ref", "recipient_alt")
+  # Strand counts have to follow their allele, or the strand-bias filter judges
+  # the allele that is no longer the minor one. Only tables built since ref
+  # strand counts were added carry all four, so swap whichever are present.
+  for (h in c("donor", "recipient")) for (s in c("fwd", "rev")) {
+    a <- paste0(h, "_ref_", s); b <- paste0(h, "_alt_", s)
+    if (all(c(a, b) %in% names(sites))) swap(a, b)
+  }
   sites$donor_af[flip]     <- 1 - sites$donor_af[flip]
   sites$recipient_af[flip] <- 1 - sites$recipient_af[flip]
+  # *_k_min depends only on depth, and called_in_* requires both alt and
+  # depth - alt to clear it, so both survive a ref/alt swap unchanged. The
+  # pre-filter flags do not: they test the alt count alone, so after the flip
+  # they describe the allele that is no longer the minor one. Drop those.
+  stale <- intersect(c("donor_prefilter", "recipient_prefilter"), names(sites))
+  if (length(stale)) {
+    if (verbose) message("polarize_sites: dropped ", paste(stale, collapse = ", "),
+                         " (they describe the pre-flip allele); re-run call_sites()")
+    sites <- sites[, setdiff(names(sites), stale), drop = FALSE]
+  }
   sites
 }
 
@@ -751,16 +771,30 @@ qc_config_legend <- function(recurrent_min_pairs = 5, exclude_pairs = "COL_006")
 # at every threshold.
 compare_qc_threshold <- function(sites, configs,
                                  thresholds = c(0.01, 0.02, 0.05, 0.10),
-                                 estimator = nb_fit_bb, ...) {
+                                 estimator = nb_fit_bb,
+                                 af_range = DONOR_AF_WINDOW, ...) {
   grid <- expand.grid(config = names(configs), threshold = thresholds,
                       stringsAsFactors = FALSE)
   rows <- Map(function(nm, thr) {
     a <- configs[[nm]]
     a$verbose  <- FALSE
-    a$af_range <- c(thr, 1 - thr)
+    # The donor window stays fixed. Deriving it from thr swept two things at
+    # once: at thr = 0.01 the window reopened to 0.01-0.99, readmitting the
+    # near-fixed sites DONOR_AF_WINDOW exists to exclude, so the trend read as
+    # a threshold effect when it was really the window widening.
+    a$af_range <- af_range
     s <- do.call(qc_sites, c(list(sites), a))
     message(sprintf("compare_qc_threshold: %s at %.2f", gsub("\n", " ", nm), thr))
-    r <- estimator(s, T = thr, min_donor_af = thr, max_donor_af = 1 - thr, ...)
+    # Estimators name the threshold differently (nb_fit_bb takes T,
+    # run_viralbottleneck takes variant_calling) and reject arguments they do
+    # not declare, so pass only what this estimator actually has.
+    fm   <- names(formals(estimator))
+    args <- list(s)
+    if ("T"               %in% fm) args$T               <- thr
+    if ("variant_calling" %in% fm) args$variant_calling <- thr
+    if ("min_donor_af"    %in% fm) args$min_donor_af    <- af_range[1]
+    if ("max_donor_af"    %in% fm) args$max_donor_af    <- af_range[2]
+    r <- do.call(estimator, c(args, list(...)))
     data.frame(config = nm, threshold = thr,
                r[setdiff(names(r), "nb_pair")], stringsAsFactors = FALSE)
   }, grid$config, grid$threshold)

@@ -447,5 +447,30 @@ local({
      nrow(qc_sites(s2, mask_bed = NULL, verbose = FALSE)) == 2)
 })
 
+# ---- polarisation moves the strand counts with the allele -------------------
+# Before ref strand counts existed this could not be done at all, and the
+# strand-bias filter judged whichever allele the pipeline happened to call alt.
+ps <- data.frame(pair_id = "P1", chrom = "c1", pos = 1L, ref = "A", alt = "G",
+                 donor_ref = 10, donor_alt = 90, donor_depth = 100, donor_af = 0.9,
+                 donor_ref_fwd = 6,  donor_ref_rev = 4,
+                 donor_alt_fwd = 50, donor_alt_rev = 40,
+                 recipient_ref = 50, recipient_alt = 50, recipient_depth = 100,
+                 recipient_af = 0.5,
+                 recipient_ref_fwd = 25, recipient_ref_rev = 25,
+                 recipient_alt_fwd = 25, recipient_alt_rev = 25,
+                 donor_prefilter = TRUE, donor_k_min = 3,
+                 called_in_donor = TRUE, stringsAsFactors = FALSE)
+pf <- polarize_sites(ps, verbose = FALSE)
+ok("polarise swaps the donor strand counts with the alleles",
+   pf$donor_alt_fwd == 6 && pf$donor_alt_rev == 4 &&
+   pf$donor_ref_fwd == 50 && pf$donor_ref_rev == 40)
+ok("polarise leaves strand counts summing to their own allele",
+   pf$donor_alt_fwd + pf$donor_alt_rev == pf$donor_alt &&
+   pf$donor_ref_fwd + pf$donor_ref_rev == pf$donor_ref)
+ok("polarise drops the pre-filter flag, which is not symmetric",
+   !"donor_prefilter" %in% names(pf))
+ok("polarise keeps k_min and called_in_*, which are",
+   pf$donor_k_min == 3 && isTRUE(pf$called_in_donor))
+
 cat(sprintf("\n%d passed, %d failed\n", pass, fail))
 if (fail > 0) quit(status = 1)
