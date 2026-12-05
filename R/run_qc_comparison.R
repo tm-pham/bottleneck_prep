@@ -24,6 +24,7 @@ estimate_r <- "/Users/tm-pham/academia/UoU/EvoEpidemiology/TB_transmission_bottl
 out_dir <- "../results/qc_v2"
 
 source("as_bb_input.R")
+source("calibrate_floor.R")              # call_sites()
 source("viralbottleneck.R")
 source("site_breakdown.R")
 source("qc_filters.R")
@@ -32,6 +33,11 @@ source("plot_qc_comparison.R")
 source(estimate_r)                      # fit_bb(), summarise_fit()
 
 sites <- read_bb_sites("../results/bb_sites.tsv")
+# The pipeline no longer calls variants, so the table arrives without
+# called_in_donor / called_in_recipient and everything downstream that gates on
+# a donor call would stop. Call them here at the flat default; the threshold
+# sweep in section 4 varies the censoring threshold, not this gate.
+sites <- call_sites(sites, 0.01)
 
 # ---- 1. what the recurrence diagnostic says ----------------------------------
 bd <- site_breakdown(sites)

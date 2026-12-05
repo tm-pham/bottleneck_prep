@@ -40,7 +40,8 @@
 setwd("/Users/tm-pham/academia/bottleneck_prep/R")
 estimate_r <- "/Users/tm-pham/academia/UoU/EvoEpidemiology/TB_transmission_bottleneck/code/simulation/R/estimate.R"
 for (f in c("as_bb_input.R", "viralbottleneck.R", "site_breakdown.R",
-            "qc_filters.R", "sweep_viralbottleneck.R")) source(f)
+            "qc_filters.R", "sweep_viralbottleneck.R",
+            "calibrate_floor.R")) source(f)                # call_sites()
 source(estimate_r)
 
 OUT       <- "../results/sweep_vb"
@@ -75,6 +76,9 @@ run_cell <- function(g) {
   if (g$strand > 0)            a$min_weaker_strand_frac <- g$strand
   if (is.finite(g$recur_k)) { a$drop_recurrent <- TRUE; a$recurrent_min_pairs <- g$recur_k }
   s <- do.call(qc_sites, c(list(sites), a))
+  # No called_in_* column comes out of the pipeline; call at this cell's own
+  # variant_calling threshold so the gate and the estimate agree.
+  s <- call_sites(s, g$vc)
 
   out <- lapply(c(TRUE, FALSE), function(pooled) {
     t0 <- Sys.time()

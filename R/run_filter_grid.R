@@ -38,6 +38,7 @@ B    <- 1000          # pair-level bootstrap draws; the profile CI collapses
 SKIP_DONE <- TRUE
 
 source("as_bb_input.R")
+source("calibrate_floor.R")              # call_sites()
 source("viralbottleneck.R")
 source("qc_filters.R")
 source(estimate_r)
@@ -89,7 +90,10 @@ for (mx in MAF) for (sb in STRAND) for (k in RECUR) {
     cell <- sprintf("%s_T%.3f", tag, TT)
     if (paste(cell, blk) %in% done) next
     s <- Sys.time()
-    r <- nb_fit_bb(qc, T = TT, max_donor_af = mx, blocks = blk,
+    # Called at this cell's own threshold: the pipeline writes no
+    # called_in_donor column, and fixing the gate at one threshold while
+    # sweeping T would confound the two.
+    r <- nb_fit_bb(call_sites(qc, TT), T = TT, max_donor_af = mx, blocks = blk,
                    boot = TRUE, B = B)
     row <- data.frame(cell = cell, max_donor_af = mx, strand = sb,
                       recur_k = k, threshold = TT,
