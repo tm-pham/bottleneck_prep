@@ -76,7 +76,9 @@ axis_panel <- function(d, free, title, xlab) {
     geom_line(linewidth = 0.7) +
     geom_point(aes(fill = solid), shape = 21, size = 2.6, stroke = 0.9) +
     scale_colour_manual(values = lk_col, labels = lk_lab, name = NULL) +
-    scale_fill_manual(values = c(f = "white", h = "#fcfcfb"), guide = "none") +
+    # h must be genuinely hollow: "#fcfcfb" was indistinguishable from "white",
+    # so the caption's bounded/censored distinction was invisible.
+    scale_fill_manual(values = c(f = "white", h = NA), guide = "none") +
     scale_y_log10() +
     labs(title = title, x = xlab, y = "Nb (pair bootstrap)") +
     theme_sweep() + theme(legend.position = "none")
@@ -169,9 +171,12 @@ plot_filter_grid <- function(d, out_dir = NULL) {
                   "min weaker-strand fraction (donor)")
   cc <- axis_panel(d, "recur_k", "C. Recurrence masking",
                    "positions in >= k other pairs")
-  leg <- axis_panel(d, "threshold", "F. Variant-calling threshold",
-                    "threshold") +
-    theme(legend.position = "top", legend.justification = "left")
+  # axis_panel() returns NULL for a panel with no data, and NULL + theme() is
+  # an error, so the guard has to come before the addition rather than in the
+  # Filter() below.
+  leg <- axis_panel(d, "threshold", "F. Variant-calling threshold", "threshold")
+  if (!is.null(leg))
+    leg <- leg + theme(legend.position = "top", legend.justification = "left")
   panels <- Filter(Negate(is.null), list(a, b, cc, spread_panel(d),
                                          unbounded_panel(d), leg))
   fig <- wrap_plots(panels, ncol = 3) / sites_panel(d) +
